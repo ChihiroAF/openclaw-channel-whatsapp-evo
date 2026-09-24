@@ -155,13 +155,19 @@ npm 的 `replace-registry-host`（默认 `npmjs`）会在安装时把它改写�
 npm install
 
 npm test              # 纯逻辑层：tsc -p tsconfig.pure.json（strict）+ node --test
-npm run verify        # 四道闸门合跑：
-#   verify:sdk      对着同级 ../openclaw 源码核对用到的 SDK 子路径与符号
+npm run verify        # 六道闸门合跑：
+#   verify:sdk      对着同级 ../openclaw 源码核对用到的 SDK 子路径与符号（CI 里跑不了，见下）
+#   verify:manifest 插件清单的分类枚举取自宿主源码反查
+#   verify:exports  相对模块的具名导入都能找到对应导出
 #   verify:legacy   是否残留旧方案（Meta Cloud API / whatsapp-cloud）的痕迹 legacy-ok
 #   verify:imports  相对 import 是否都指向真实文件
 #   verify:lockfile lockfile 的 resolved 不得指向公共 registry 之外的主机
 npm run build         # 产出 dist/（提交前必跑）
 ```
+
+> ⚠️ `verify:sdk` 需要同级有一份 openclaw 源码（默认 `../openclaw`），
+> **所以 CI 里不跑它**（见 `.github/workflows/ci.yml` 的说明）。改动 SDK 用法时必须本地跑，
+> 否则这类问题只能等到运行期才暴露。
 
 本机不安装 openclaw（体积过大且常拉不下来），所以：
 
@@ -219,12 +225,23 @@ openclaw plugins install git:github.com/ChihiroAF/openclaw-channel-whatsapp-evo@
 | 源码：`index.ts` / `setup-entry.ts` / `api.ts` / `runtime-api.ts` / `src/**` | `node_modules/` |
 | **`dist/`（构建产物，故意提交）** | `dist-pure/`（单测用构建输出） |
 | `typings/`（SDK 占位声明，`npm run build` 需要） | `*.tgz`（`npm pack` 产物） |
-| `scripts/`（四个校验脚本） | `*.log` / `coverage/` / `.env*` |
+| `scripts/`（六个校验脚本） | `*.log` / `coverage/` / `.env*` |
 | `openclaw.plugin.json` / `package.json` / **`package-lock.json`**（⚠️ 必须提交，但 `resolved` 要先规范化） | `.DS_Store` / `Thumbs.db` / `.idea/` / `.vscode/` |
-| `tsconfig*.json` / `README.md` / `.github/` | — |
+| `tsconfig*.json` / `README.md` / `.github/` / **`.gitattributes`** / **`.editorconfig`** | — |
+
+> **行尾由 `.gitattributes` 钉死为 LF**（`* text=auto eol=lf`），所以同事**不需要**各自配置
+> `core.autocrlf`。没有这个文件时，Windows（`autocrlf=true`）上 `git add` 会刷一串
+> `warning: … LF will be replaced by CRLF the next time Git touches it` —— 提交内容其实已是 LF，
+> 但那串警告预告的是"工作区会被改成 CRLF"，正是"整文件 diff"的来源。
+>
+> ⚠️ **`dist/` 必须保持 text，不能标成 binary**：Windows 上 tsc 按 `os.EOL` 输出 CRLF、
+> CI 在 Linux 上重建产出 LF；标成 binary 会让两者永远对不上，CI 那条「dist 与源码一致」的检查
+> （靠 `git status --porcelain -- dist`）就会误报失败。保持 text + `eol=lf` 时 git 入库统一成 LF，
+> 两边天然一致——因此在 Windows 构建后看到 `git ls-files --eol` 里 dist 是 `w/crlf` 属正常，
+> 且 `git status` 仍是干净的。
 
 > **为什么 `dist/` 要提交**：实例是从 Git 直接安装的，没有构建步骤，而 openclaw 要求
-> 已安装的包自带已构建的 JS 入口（见上文「两个硬要求」）。忘记构建就 push 的后果是
+> 已安装的包自带已构建的 JS 入口（见上文「四个硬要求」）。忘记构建就 push 的后果是
 > **插件不加载且只有一条 warn 日志**，所以 `.github/workflows/ci.yml` 里有一条
 > "dist 是否与源码一致"的检查兜住它。
 >

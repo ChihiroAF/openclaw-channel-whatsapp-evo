@@ -5,10 +5,16 @@ import { buildChannelOutboundSessionRoute, createChatChannelPlugin, } from "open
 import { createMessageReceiptFromOutboundResults, defineChannelMessageAdapter, } from "openclaw/plugin-sdk/channel-outbound";
 import { DEFAULT_ACCOUNT_ID } from "./accounts.js";
 import { createWabaEvoChannelPluginBase, WABA_EVO_CHANNEL_ID } from "./channel-base.js";
+import { WHATSAPP_NUMBER_MAX_DIGITS, WHATSAPP_NUMBER_MIN_DIGITS, } from "./constants.js";
 import { startWabaEvoGatewayAccount } from "./gateway.js";
-import { noopLogger } from "./logger.js";
+import { getChannelLogger } from "./logger.js";
 import { sendEvoText } from "./outbound.js";
 import { wabaEvoChannelStatus } from "./status.js";
+/**
+ * 目标串里的号码形状：E.164 纯数字。
+ * 位数区间定义在 `constants.ts`（单一定义，那里写明了作用域与"为什么 toEvoNumber 不用它"）。
+ */
+const WABA_EVO_TARGET_DIGITS_PATTERN = new RegExp(`^[0-9]{${WHATSAPP_NUMBER_MIN_DIGITS},${WHATSAPP_NUMBER_MAX_DIGITS}}$`);
 /**
  * 出站目标规范化：把 agent / 用户写的目标转成纯数字的国际号码。
  *
@@ -25,7 +31,7 @@ export function normalizeWabaEvoTarget(raw) {
         .replace(/^whatsapp:/i, "")
         .replace(/^\+/, "");
     const digits = withoutChannel.split("@")[0]?.split(":")[0]?.replace(/[^\d]/g, "") ?? "";
-    return /^[0-9]{10,15}$/.test(digits) ? digits : undefined;
+    return WABA_EVO_TARGET_DIGITS_PATTERN.test(digits) ? digits : undefined;
 }
 const wabaEvoMessageAdapter = defineChannelMessageAdapter({
     id: WABA_EVO_CHANNEL_ID,
@@ -45,7 +51,10 @@ const wabaEvoMessageAdapter = defineChannelMessageAdapter({
                 instanceNameFromHeader: "",
                 to: ctx.to,
                 text: ctx.text,
-                logger: noopLogger,
+                // 主动发送的 ctx 上没有 logger（ChannelMessageSendTextContext 只有 cfg/to/text/accountId），
+                // 所以从模块级取（gateway 启动时注入的宿主日志器）。
+                // ⚠️ 别退回 noopLogger：那会让主动发送失败时**一条日志都不留**。
+                logger: getChannelLogger(),
             });
             return {
                 messageId: result.messageId,
@@ -109,7 +118,8 @@ export const wabaEvoChannelPlugin = createChatChannelPlugin({
                 instanceNameFromHeader: "",
                 to,
                 text,
-                logger: noopLogger,
+                // 同 message 适配器：主动发送没有 logger 可注入，从模块级取（见 logger.ts）
+                logger: getChannelLogger(),
             }),
         },
     },

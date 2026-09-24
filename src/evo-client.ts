@@ -152,7 +152,17 @@ export function extractEvoStatus(responseBody: unknown): string {
   return nested ?? "";
 }
 
-/** 出站号码规范化：去掉 `+`、空格、连字符、`@s.whatsapp.net` 后缀与 `:设备位` */
+/**
+ * 出站号码规范化：去掉 `+`、空格、连字符、`@s.whatsapp.net` 后缀与 `:设备位`。
+ *
+ * ⚠️ **这里刻意不校验位数**（位数区间见 `constants.ts` 的
+ * `WHATSAPP_NUMBER_MIN_DIGITS` / `WHATSAPP_NUMBER_MAX_DIGITS`，那一层由
+ * `channel.ts` 的 `normalizeWabaEvoTarget` 在**目标串解析阶段**负责）。
+ * 原因：本函数的输入是"已经确定是号码"的东西，而群 JID（`…-123456@g.us`）的号码段
+ * 本身也是纯数字、位数会超过上限 —— 靠位数拦不住群 JID。
+ * 群消息由 `payload.ts` 在更早一步按 `@g.us` 后缀丢弃
+ * （`evo-client.test.ts` 有一条断言把这个行为锁住了）。
+ */
 export function toEvoNumber(raw: string): string | undefined {
   const stripped = raw.trim().split("@")[0]?.split(":")[0] ?? "";
   const digits = stripped.replace(/[^\d]/g, "");

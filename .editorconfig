@@ -1,0 +1,32 @@
+# 让不同编辑器（VS Code / 其他 IDE / Vim）在同一份代码上行为一致。
+#
+# git 只管「提交时的行尾」，编辑器管的是「保存时写成什么」——两者配合才不会互相打架。
+# .gitattributes 负责仓库层，本文件负责编辑器层。
+#
+# ⚠️ 本文件只影响**今后保存**的文件，不会去改写任何现有文件（不制造格式 churn）。
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# 源码与配置：2 空格缩进（与本仓库现状一致）
+[*.{ts,mjs,js,json,md,yml,yaml,d.ts}]
+indent_style = space
+indent_size = 2
+
+# 异常记录文件（JSON Lines）：不要自动换行/改写
+[*.jsonl]
+insert_final_newline = false
+
+# Windows 脚本保留 CRLF（与 .gitattributes 的例外保持一致）
+[*.{bat,cmd,ps1}]
+end_of_line = crlf
+
+# lockfile 由 npm 自己维护，不要动
+[package-lock.json]
+insert_final_newline = true
+trim_trailing_whitespace = false

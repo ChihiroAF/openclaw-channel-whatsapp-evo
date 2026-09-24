@@ -170,6 +170,65 @@ test("sendEvoText 在头缺失时用 config.evoInstanceId 兜底", async () => {
   assert.equal(captured[0]!.url, "https://ev-api.example.com/message/sendText/inst-from-config");
 });
 
+/**
+ * 以下两条锁住"失败必须留痕"这件事。
+ *
+ * 背景：主动发送（message 工具 / 定时任务）**没有** `delivery.onError` 兜底
+ * （那条兜底只在 inbound.ts 的回复链路上）。如果 sendEvoText 失败时不自己记日志，
+ * 那类发送一旦被 EVO 拒绝就是**完全静默**的——线上无从回溯。
+ */
+test("sendEvoText 失败时记一条含状态码/实例名/脱敏号码的错误日志", async () => {
+  const errors: string[] = [];
+
+  await assert.rejects(
+    () =>
+      sendEvoText({
+        config: baseConfig,
+        instanceNameFromHeader: "inst-1",
+        to: "8613800138000",
+        text: "你好",
+        logger: { error: (message: string) => errors.push(message) },
+        fetchImpl: captureFetch(
+          () => new Response('{"status":401,"error":"Unauthorized"}', { status: 401 }),
+          [],
+        ),
+      }),
+    EvoClientError,
+  );
+
+  assert.equal(errors.length, 1);
+  assert.match(errors[0]!, /send failed to \*+8000 via instance inst-1/);
+  assert.match(errors[0]!, /http=401/);
+  assert.match(errors[0]!, /Unauthorized/);
+  // NFR-3：完整号码绝不能出现在日志里
+  assert.ok(!errors[0]!.includes("8613800138000"), `日志泄漏了完整号码: ${errors[0]}`);
+});
+
+test("sendEvoText 超时时的错误日志标注 timeout", async () => {
+  const errors: string[] = [];
+  const timingOut = (async () => {
+    const error = new Error("The operation was aborted due to timeout");
+    error.name = "TimeoutError";
+    throw error;
+  }) as unknown as typeof fetch;
+
+  await assert.rejects(
+    () =>
+      sendEvoText({
+        config: baseConfig,
+        instanceNameFromHeader: "inst-1",
+        to: "8613800138000",
+        text: "你好",
+        logger: { error: (message: string) => errors.push(message) },
+        fetchImpl: timingOut,
+      }),
+    EvoClientError,
+  );
+
+  assert.equal(errors.length, 1);
+  assert.match(errors[0]!, /http=0 \(timeout\)/);
+});
+
 test("maskRecipient 只保留后四位", () => {
   assert.equal(maskRecipient("8613800138000"), "*********8000");
   assert.equal(maskRecipient("1234"), "****");

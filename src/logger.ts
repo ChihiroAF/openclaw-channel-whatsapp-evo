@@ -30,6 +30,33 @@ export function adaptLogger(raw: unknown): ChannelLogger {
 export const noopLogger: ChannelLogger = {};
 
 /**
+ * 模块级日志器（跨调用栈取日志器的唯一入口）。
+ *
+ * **为什么需要它**：`message` 工具与定时任务触发的**主动发送**（`channel.ts` 的两条出站路径）
+ * 既不在 `gateway.startAccount` 的调用栈里，ctx 上也没有 logger
+ * ——`ChannelMessageSendTextContext` 只有 `{cfg, to, text, accountId?}`。
+ * 没有它，主动发送失败时**一条日志都不会留**；而被动回复走 `inbound.ts`，用的是注入进来的 logger。
+ *
+ * 由 `gateway.ts` 在账户启动时注入（那里能拿到宿主的 `ctx.log`）。
+ *
+ * ⚠️ v1 是单账号（`default`），所以这里只有一个槽位，多账号时后启动的会覆盖前面的；
+ * 真要做多账号需按 accountId 分开存。
+ * 未注入时回退到 `console`：宁可多一点噪声，也不要漏掉一次发送失败
+ * （console 的输出进容器 stdout，`kubectl logs` 看得见）。
+ */
+let activeLogger: ChannelLogger = adaptLogger(console);
+
+/** 注入当前生效的日志器（由 gateway 在账户启动时调用） */
+export function setChannelLogger(logger: ChannelLogger): void {
+  activeLogger = logger;
+}
+
+/** 取当前生效的日志器（永不返回 undefined） */
+export function getChannelLogger(): ChannelLogger {
+  return activeLogger;
+}
+
+/**
  * 号码脱敏（NFR-3：日志里不出现完整客户号码）。
  *
  * `8613800138000` → `*********8000`（只留后四位）

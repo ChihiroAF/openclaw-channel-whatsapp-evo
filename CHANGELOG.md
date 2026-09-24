@@ -10,6 +10,43 @@
 后续开发的新功能在此累积，**不影响已发布的稳定版本**。
 需要长期跑在某个稳定点上的实例，请按下方「安装方式」锁定 tag 安装。
 
+### 修复
+
+- **安装命令写错了 spec 前缀**：本文档此前给的是 `git+https://…`，而该写法不满足 openclaw 的
+  `startsWith("git:")` 判定，会被当成 npm spec 拒掉，报
+  `unsupported npm spec: URLs are not allowed`（日志还会先打
+  `WARNING - Installing plugin from npm registry`，极易误判成网络/权限问题）。
+  现统一为 `git:<repo>@<ref>`，并补上非交互 shell 必需的 `--force --accept-capabilities`。
+- **agent 主动发送失败时没有任何日志**：`message` 工具与定时任务走的两条出站路径此前传的是
+  `noopLogger`，而它们的 ctx 上本来就没有 logger（`ChannelMessageSendTextContext` 只有
+  `cfg/to/text/accountId`）⇒ 一旦 EVO 拒绝（401 / 400 / 超时）就是**静默失败**。
+  现改为从模块级取日志器（`logger.ts` 的 `setChannelLogger` / `getChannelLogger`，
+  由 gateway 启动账户时用宿主的 `ctx.log` 注入），并在 `sendEvoText` 抛出前记一条含
+  **状态码 + 实例名 + 脱敏号码**的失败日志。被动回复路径（`inbound.ts`）行为不变。
+- **gateway 只用 `console` 打日志**，绕过了宿主的日志路由。现改为 `ctx.log ?? console`
+  （`ChannelGatewayContext.log` 是宿主提供的 `ChannelLogSink`）。
+
+### 文档
+
+- 新增 **`.gitattributes`**（`* text=auto eol=lf`）与 **`.editorconfig`**：把行尾钉死为 LF。
+  此前 Windows（默认 `core.autocrlf=true`）上 `git add` 会刷一串
+  `warning: … LF will be replaced by CRLF the next time Git touches it`。
+  提交内容本来就已经是 LF（正确），但那串警告真正预告的是「下次 checkout 会把**工作区**改成 CRLF」，
+  也就是"整文件 diff"的来源。加上本文件后，仓库行尾不再依赖每位开发者的本地 git 配置。
+  ⚠️ 其中 `dist/**` 刻意保持 **text**（不可标 `binary`）：Windows 的 tsc 输出 CRLF、CI 的 Linux 重建输出 LF，
+  标成 binary 会让两者永远对不上，CI 的 dist 新鲜度检查就会误报失败。
+- README「开发与验证」的闸门说明从"四道"更正为**六道**（此前漏了 `verify:manifest` 与
+  `verify:exports`），并注明 `verify:sdk` 需要同级 openclaw 源码、**CI 里故意不跑**。
+- 修正 README 内两处过期交叉引用：「两个硬要求」→「四个硬要求」、「四个校验脚本」→「六个校验脚本」。
+
+### 内部整理
+
+- 号码形状判据（E.164 纯数字，10~15 位）从 `channel.ts` 的内联正则提到 `constants.ts`
+  成为具名常量（`WHATSAPP_NUMBER_MIN_DIGITS` / `WHATSAPP_NUMBER_MAX_DIGITS`），
+  并在 `evo-client.ts` 的 `toEvoNumber` 处交叉引用，说明它**刻意不校验位数**
+  （群 JID 的号码段本身也是纯数字，拦不住，由 `payload.ts` 更早一步按 `@g.us` 丢弃）。
+  **行为不变**，只是消除"改一处忘另一处"的风险。
+
 ---
 
 ## [0.2.0] - 2026-09-24
@@ -70,18 +107,24 @@
 
 ## 安装方式
 
+> ⚠️ spec 前缀是 **`git:`**，不是 `git+https://` —— 见 README「安装与启用」。
+> 写成 `git+https://` 会被当成 npm spec 拒掉，报 `unsupported npm spec: URLs are not allowed`。
+> `--force` 与 `--accept-capabilities` 在非交互 shell（post-start 脚本）里是必需的。
+
 ### 方式一：跟随最新（开发环境）
 
 ```bash
-# 安装 main 分支最新代码
-openclaw plugins install git+https://github.com/ChihiroAF/openclaw-channel-whatsapp-evo.git
+# 安装 main 分支最新代码；改完 push 即可在实例里重装生效
+openclaw plugins install git:github.com/ChihiroAF/openclaw-channel-whatsapp-evo@main \
+  --force --accept-capabilities
 ```
 
 ### 方式二：锁定稳定版本（推荐用于联调与生产）
 
 ```bash
 # 锁定到某个 tag，后续 main 上的开发不会影响该实例
-openclaw plugins install git+https://github.com/ChihiroAF/openclaw-channel-whatsapp-evo.git#v0.2.0
+openclaw plugins install git:github.com/ChihiroAF/openclaw-channel-whatsapp-evo@v0.2.0 \
+  --force --accept-capabilities
 ```
 
 > ⚠️ `dist/` 是入库的编译产物。若从源码目录直接安装而非走 git，

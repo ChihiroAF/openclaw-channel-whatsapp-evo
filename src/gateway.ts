@@ -31,13 +31,18 @@ import { resolveEvoAccount, type ResolvedEvoAccount } from "./accounts.js";
 import { DEFAULT_WEBHOOK_PATH, WABA_EVO_CHANNEL_ID } from "./constants.js";
 import { createWabaEvoHttpHandler } from "./http.js";
 import { dispatchWabaEvoInbound } from "./inbound.js";
-import { adaptLogger } from "./logger.js";
+import { adaptLogger, setChannelLogger } from "./logger.js";
 import { getWabaEvoChannelRuntime } from "./runtime.js";
 
 export async function startWabaEvoGatewayAccount(
   ctx: ChannelGatewayContext<ResolvedEvoAccount>,
 ): Promise<void> {
-  const logger = adaptLogger(console);
+  // 优先用宿主给的日志槽（`ChannelGatewayContext.log?: ChannelLogSink`），缺席时回退 console
+  // ——只用 console 会绕过宿主的日志路由。
+  const logger = adaptLogger(ctx.log ?? console);
+  // 主动发送路径（message 工具 / 定时任务）不在本函数的调用栈里，且其 ctx 上没有 logger，
+  // 所以把日志器挂到模块级，供 channel.ts 的出站路径取用（见 logger.ts 的说明）。
+  setChannelLogger(logger);
 
   if (!ctx.account.configured) {
     throw new Error(

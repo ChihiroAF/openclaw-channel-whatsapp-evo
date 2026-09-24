@@ -9,7 +9,7 @@
  */
 import type { ChannelLogger } from "./logger.js";
 import { maskRecipient } from "./logger.js";
-import { EvoClient, toEvoNumber, type EvoSendResult } from "./evo-client.js";
+import { EvoClient, EvoClientError, toEvoNumber, type EvoSendResult } from "./evo-client.js";
 
 /** `channels.whatsapp-evo` 配置段（bind 时由 controller 写入实例的 openclaw.json） */
 export type EvoChannelConfig = {
@@ -90,7 +90,25 @@ export async function sendEvoText(params: SendEvoTextParams): Promise<SendEvoTex
     ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
   });
 
-  const result: EvoSendResult = await client.sendText({ instanceName, number, text: trimmedText });
+  let result: EvoSendResult;
+  try {
+    result = await client.sendText({ instanceName, number, text: trimmedText });
+  } catch (error) {
+    // 失败也要留下痕迹。特别是**主动发送**（message 工具 / 定时任务）那条路径：
+    // 它没有 `delivery.onError` 兜底，不在这里记就等于静默失败。
+    // 带上脱敏号码 + 实例名 + EVO 状态码/响应摘要，联调时能一眼分辨是插件、EVO 还是 WhatsApp 侧的问题。
+    const detail =
+      error instanceof EvoClientError
+        ? `http=${error.httpStatus}${error.timedOut ? " (timeout)" : ""}` +
+          (error.responseExcerpt ? ` body=${error.responseExcerpt}` : "")
+        : error instanceof Error
+          ? error.message
+          : String(error);
+    logger.error?.(
+      `[whatsapp-evo] send failed to ${maskRecipient(number)} via instance ${instanceName}: ${detail}`,
+    );
+    throw error;
+  }
 
   // ⚠️ NFR-3：日志里不出现完整号码，只留后四位
   logger.debug?.(
