@@ -156,7 +156,7 @@ npm install
 
 npm test              # 纯逻辑层：tsc -p tsconfig.pure.json（strict）+ node --test
 npm run verify        # 六道闸门合跑：
-#   verify:sdk      对着同级 ../openclaw 源码核对用到的 SDK 子路径与符号（CI 里跑不了，见下）
+#   verify:sdk      对着本地 openclaw（源码仓库或 npm 产物包）核对 SDK 子路径与符号（CI 里跑不了，见下）
 #   verify:manifest 插件清单的分类枚举取自宿主源码反查
 #   verify:exports  相对模块的具名导入都能找到对应导出
 #   verify:legacy   是否残留旧方案（Meta Cloud API / whatsapp-cloud）的痕迹 legacy-ok
@@ -165,9 +165,33 @@ npm run verify        # 六道闸门合跑：
 npm run build         # 产出 dist/（提交前必跑）
 ```
 
-> ⚠️ `verify:sdk` 需要同级有一份 openclaw 源码（默认 `../openclaw`），
+> ⚠️ `verify:sdk` 需要本地有一份 openclaw（默认 `../openclaw`），
 > **所以 CI 里不跑它**（见 `.github/workflows/ci.yml` 的说明）。改动 SDK 用法时必须本地跑，
 > 否则这类问题只能等到运行期才暴露。
+>
+> **建议同时给多个版本**（`--openclaw=` 可重复，路径既可以是源码仓库、也可以是 npm 产物包）：
+>
+> ```bash
+> node scripts/verify-sdk-symbols.mjs \
+>   --openclaw=../openclaw \
+>   --openclaw=/path/to/node_modules/openclaw        # 另一个版本
+> ```
+>
+> 只对一个版本核对是不够的：本插件曾经"在 9.4 上全绿、在 7.1 上整个加载不起来"。
+> 输出里的 **`探测点: 生效=… / 缺席(走回退)=…`** 直接告诉你哪些兼容回退会在哪个版本生效。
+> ❌ 它**查不到运行时对象上的成员**（例如 `channelRuntime.inbound.dispatch`），那类差异只能靠真实例测试。
+
+### 宿主版本支持
+
+| 宿主 | 状态 |
+|---|---|
+| **9.4** | 原生路径，与改动前一致（兼容层的回退分支是死代码） |
+| **8.2** | 已验证加载；`channelReadyPatch` / `resolveChannelInboundRouteEnvelope` / `inbound.dispatch` 均存在 |
+| **7.1** | 走兼容回退（`src/sdk-compat.ts`），**需真实例端到端验证** |
+
+跨版本差异与回退策略集中在一个文件：**`src/sdk-compat.ts`**（顶部有 7.1 / 8.2 / 9.4 三版符号对照表）。
+三条硬约束：① 不判断版本号，只做能力探测；② 9.4 一律走原生分支；③ 回退必须留痕（打一条
+`[whatsapp-evo][compat]` warn），两条路都没有时**明确抛错**而不是静默降级。
 
 本机不安装 openclaw（体积过大且常拉不下来），所以：
 

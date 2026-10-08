@@ -1,6 +1,6 @@
 {
   "name": "@zetrix/openclaw-channel-whatsapp-evo",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "OpenClaw channel plugin for the EVO platform (Evolution API) — receives EVO-standardized WhatsApp messages, answers through the agent runtime, and sends replies back via EVO.",
   "license": "MIT",
   "repository": {
@@ -47,7 +47,7 @@
     "typescript": "^5.6.3"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.9.4"
+    "openclaw": ">=2026.7.1"
   },
   "peerDependenciesMeta": {
     "openclaw": {

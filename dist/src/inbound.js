@@ -15,11 +15,14 @@
  *  ② **插件不再自建一层白名单**：准入完全交给核心。两边各写一套的结果是
  *     "配置说 open、插件却按自己的规则拒绝"，而且现象是静默不回复。
  */
-import { buildChannelInboundEventContext, resolveChannelInboundRouteEnvelope, } from "openclaw/plugin-sdk/channel-inbound";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveStableChannelMessageIngress } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { WABA_EVO_CHANNEL_ID } from "./constants.js";
 import { maskRecipient } from "./logger.js";
 import { sendEvoText } from "./outbound.js";
+// ⚠️ `resolveChannelInboundRouteEnvelope` / `inbound.dispatch` 这两个 9.4 才有的符号
+// **不要**在这里具名导入（7.1 上没有 ⇒ 链接期直接让插件加载失败）。统一走 sdk-compat。
+import { dispatchInboundTurnCompat, resolveInboundRouteEnvelopeCompat, } from "./sdk-compat.js";
 /** 把一条入站消息派发给 agent。异常由上层（http handler）捕获并记录。 */
 export async function dispatchWabaEvoInbound(params) {
     const { account, cfg, channelRuntime, logger, message } = params;
@@ -30,11 +33,15 @@ export async function dispatchWabaEvoInbound(params) {
     }
     const text = message.text;
     // 1. 路由：决定 agentId / sessionKey（dmScope 由核心按配置判定，见文件头注释 ①）
-    const { route, buildEnvelope } = resolveChannelInboundRouteEnvelope({
+    //    `runtime` 只在 7.1 的回退分支里用到（那个版本少了便利函数，要宿主自己喂助手），
+    //    9.4 走原生分支时它会原样忽略。
+    const { route, buildEnvelope } = resolveInboundRouteEnvelopeCompat({
         cfg,
         channel: WABA_EVO_CHANNEL_ID,
         accountId: account.accountId,
         peer: { kind: "direct", id: peerId },
+        runtime: channelRuntime,
+        logger,
     });
     // 2. 准入判定：dmPolicy / allowFrom 在这里生效
     const ingress = await resolveStableChannelMessageIngress({
@@ -99,11 +106,15 @@ export async function dispatchWabaEvoInbound(params) {
         channelIngress: ingress,
     });
     // 4. 派发，并把最终回复发回客户
-    const dispatch = await channelRuntime.inbound.dispatch({
+    //    9.4 走 `inbound.dispatch`（会话接线由核心自己完成）；
+    //    7.1 没有它，回退到 `inbound.dispatchReply` 并在插件侧补齐装配字段。
+    //    两版的差别全部收在 sdk-compat 里，这里只看结果。
+    const dispatch = await dispatchInboundTurnCompat({
+        runtime: channelRuntime,
         cfg,
         channel: WABA_EVO_CHANNEL_ID,
         accountId: account.accountId,
-        route: { agentId: route.agentId, dmScope: route.dmScope, sessionKey: route.sessionKey },
+        route,
         ctxPayload,
         delivery: {
             deliver: async (payload, info) => {
@@ -135,9 +146,10 @@ export async function dispatchWabaEvoInbound(params) {
             },
         },
         replyPipeline: {},
+        logger,
     });
-    if (dispatch.admission.kind !== "dispatch") {
-        logger.info?.(`[whatsapp-evo] channel declined the turn: ${dispatch.admission.kind}`);
+    if (dispatch.admission?.kind !== "dispatch") {
+        logger.info?.(`[whatsapp-evo] channel declined the turn: ${dispatch.admission?.kind}`);
     }
     else if (!dispatch.dispatched) {
         logger.warn?.("[whatsapp-evo] channel accepted the turn but did not dispatch it");

@@ -10,8 +10,45 @@
 后续开发的新功能在此累积，**不影响已发布的稳定版本**。
 需要长期跑在某个稳定点上的实例，请按下方「安装方式」锁定 tag 安装。
 
+### 新增
+
+- **兼容 OpenClaw 7.1（跨版本支持）**。此前插件只在 9.4 上验证过，实际在 7.1 上
+  **整个插件加载不起来**：ESM 的具名导入是**链接期**校验的，缺名直接抛
+  `SyntaxError: … does not provide an export named 'X'`，模块图实例化失败 ⇒
+  现象是"渠道压根不出现"，而不是报个错还能跑。具体有 3 个符号在 7.1 上不存在，
+  外加 1 个"运行时对象成员"（不是 import，静态检查查不出来）：
+
+  | 位置 | 9.4 原生写法 | 7.1 回退写法 | 7.1 |
+  |---|---|---|---|
+  | `gateway.ts` 就绪/停止状态补丁 | `channelReadyPatch` / `channelStoppedPatch` | 本地等价字面量（字段形状照 9.4） | ❌ 无 |
+  | `inbound.ts` 路由 + 信封 | `resolveChannelInboundRouteEnvelope` | `resolveInboundRouteEnvelopeBuilderWithRuntime`（喂 `channelRuntime`） | ❌ 无 |
+  | `inbound.ts` turn 派发 | `channelRuntime.inbound.dispatch` | `inbound.dispatchReply` + 插件侧补齐装配字段 | ❌ 无 |
+  | **8.2** | 上面前两项已有；第三项 `inbound.dispatch` 也有了 | — | — |
+
+  统一收口在新的 `src/sdk-compat.ts`：**命名空间导入 + 运行时能力探测 + 就近回退**，
+  有三条约束：
+  1. **不判断版本号**（版本与能力不是一一对应，白名单会过期）；
+  2. **9.4 一律走原生分支**，回退分支在 9.4 上是死代码 ⇒ 对 9.4 **行为零变化**；
+  3. **回退必须留痕**：第一次走到回退时打一条 `[whatsapp-evo][compat]` 的 warn，
+     说明"降到了哪一级、为什么降"，否则线上问题无法回溯。
+     两条路都没有时**明确抛错**，不静默降级（静默只会变成"消息全丢"）。
+- `peerDependencies.openclaw` 从 `>=2026.9.4` 放宽到 **`>=2026.7.1`**（不改就是自相矛盾）。
+- `src/sdk-compat.ts` 顶部带一张 **7.1 / 8.2 / 9.4 三版符号差异表**，作为改这层时的判据来源。
+
 ### 修复
 
+- **`verify:sdk` 门禁的两个盲区**（这正是 7.1 破损能溜过去的原因）：
+  ① 原脚本只认 `import { A } from "…"`。跨版本兼容层改用 `import * as ns` 后，
+  那些 import 会从门禁里**静默消失**（不报错，只是不再被检查）⇒ 现在两种写法都覆盖，
+  并把 `ns.member` 当"必须存在"、`probe(ns, "member")` 当"允许缺席"（探测的语义），
+  源码里的 `// sdk-required: X` 可把探测点升回"必须存在"。
+  ② 原脚本只对着 `../openclaw` 一套核对，而那是 **9.4 源码仓库** ⇒
+  "符号全绿"只说明 9.4 没问题。现在 `--openclaw=` **可重复**，默认把本机能找到的版本各跑一遍，
+  并按版本打印"探测点生效 / 缺席(走回退)"，一眼看出哪些回退分支会在哪版生效。
+  ③ 顺带修掉一个假阳性：正则跑在**原始文本**上，注释里出现的
+  `import { X } from "…"` 会被当成真导入 ⇒ 现在先去掉整行注释再匹配。
+  ❌ 仍未覆盖**运行时对象上的成员**（如 `channelRuntime.inbound.dispatch`），
+  这类差异只能靠真实例测试兜，脚本结论里会显式提醒。
 - **安装命令写错了 spec 前缀**：本文档此前给的是 `git+https://…`，而该写法不满足 openclaw 的
   `startsWith("git:")` 判定，会被当成 npm spec 拒掉，报
   `unsupported npm spec: URLs are not allowed`（日志还会先打

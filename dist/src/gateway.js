@@ -1,5 +1,4 @@
 import { waitUntilAbort } from "openclaw/plugin-sdk/channel-outbound";
-import { channelReadyPatch, channelStoppedPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { registerPluginHttpRoute } from "openclaw/plugin-sdk/webhook-ingress";
 import { resolveEvoAccount } from "./accounts.js";
 import { DEFAULT_WEBHOOK_PATH, WABA_EVO_CHANNEL_ID } from "./constants.js";
@@ -7,6 +6,7 @@ import { createWabaEvoHttpHandler } from "./http.js";
 import { dispatchWabaEvoInbound } from "./inbound.js";
 import { adaptLogger, setChannelLogger } from "./logger.js";
 import { getWabaEvoChannelRuntime } from "./runtime.js";
+import { channelReadyPatchCompat, channelStoppedPatchCompat } from "./sdk-compat.js";
 export async function startWabaEvoGatewayAccount(ctx) {
     // 优先用宿主给的日志槽（`ChannelGatewayContext.log?: ChannelLogSink`），缺席时回退 console
     // ——只用 console 会绕过宿主的日志路由。
@@ -63,6 +63,10 @@ export async function startWabaEvoGatewayAccount(ctx) {
             source: "whatsapp-evo-gateway",
             accountId: ctx.account.accountId,
             // 重复注册意味着配置/生命周期出了问题，宁可启动失败也不要静默替换
+            // ⚠️ `throwOnFailure` 只有 9.x 的 registerPluginHttpRoute 认；7.1 的实现在读参数时
+            //    **直接忽略未知键**（2026-10-08 读 7.1 `http-registry-*.js` 核实，不会抛错），
+            //    所以这里的写法对两版都安全 —— 7.1 上只是失去这层额外保护，
+            //    但它自带"路由被别的插件占用则拒绝替换"的兜底。**不要**为此加版本判断。
             throwOnFailure: true,
             handler,
         }));
@@ -70,13 +74,13 @@ export async function startWabaEvoGatewayAccount(ctx) {
             `${ctx.account.accountId} (dmPolicy=${ctx.account.dmPolicy}, ` +
             `allowFrom=${JSON.stringify(ctx.account.allowFrom)}, ` +
             `evoBaseUrl=${ctx.account.evoBaseUrl}, evoInstanceId=${ctx.account.evoInstanceId ?? "<from header>"})`);
-        ctx.setStatus(channelReadyPatch({ accountId: ctx.account.accountId }));
+        ctx.setStatus(channelReadyPatchCompat({ accountId: ctx.account.accountId }, logger));
         await waitUntilAbort(ctx.abortSignal);
     }
     finally {
         for (const unregister of unregisterRoutes.toReversed()) {
             unregister();
         }
-        ctx.setStatus(channelStoppedPatch({ accountId: ctx.account.accountId }));
+        ctx.setStatus(channelStoppedPatchCompat({ accountId: ctx.account.accountId }, logger));
     }
 }
