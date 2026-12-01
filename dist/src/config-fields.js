@@ -19,6 +19,7 @@
  * lockfile 里指向别的 registry 的 `resolved` 会被判成 remote 类型直接拒装（`EALLOWREMOTE`）。
  * 把手写校验留在本文件，既去掉了这个网络依赖，也保住了"纯逻辑可离线单测"。
  */
+import { DEFAULT_MEDIA_MAX_MB, MEDIA_MAX_MB_MAX, MEDIA_MAX_MB_MIN, } from "./constants.js";
 /**
  * 已声明的字段。**多写未声明的字段会报错而不是静默忽略**
  * （等价于原 zod schema 的 `.strict()`）——把"controller 写错字段名"从静默故障变成显式故障。
@@ -32,6 +33,7 @@ const DECLARED_KEYS = new Set([
     "evoInstanceId",
     "dmPolicy",
     "allowFrom",
+    "mediaMaxMb",
 ]);
 const DM_POLICIES = ["open", "allowlist", "pairing"];
 function describeType(value) {
@@ -150,6 +152,27 @@ export function parseEvoChannelConfig(raw) {
             allowFrom = value;
         }
     }
+    // 可选：正整数（媒体上限，MB）
+    let mediaMaxMb;
+    if (input["mediaMaxMb"] !== undefined) {
+        const value = input["mediaMaxMb"];
+        if (typeof value !== "number" || !Number.isInteger(value)) {
+            issues.push({
+                path: ["mediaMaxMb"],
+                message: `Expected integer, received ${describeType(value)}`,
+            });
+        }
+        else if (value < MEDIA_MAX_MB_MIN || value > MEDIA_MAX_MB_MAX) {
+            // 越界**报错而不是 clamp**：静默夹一个值会让"配了 50MB 却只收到 20MB"极难排查
+            issues.push({
+                path: ["mediaMaxMb"],
+                message: `Expected integer in [${MEDIA_MAX_MB_MIN}, ${MEDIA_MAX_MB_MAX}], received ${value}`,
+            });
+        }
+        else {
+            mediaMaxMb = value;
+        }
+    }
     if (issues.length > 0 || resolvedStrings.evoBaseUrl === undefined || resolvedStrings.evoApiKey === undefined) {
         return { ok: false, issues };
     }
@@ -160,8 +183,19 @@ export function parseEvoChannelConfig(raw) {
         ...(evoInstanceId === undefined ? {} : { evoInstanceId }),
         ...(dmPolicy === undefined ? {} : { dmPolicy }),
         ...(allowFrom === undefined ? {} : { allowFrom }),
+        ...(mediaMaxMb === undefined ? {} : { mediaMaxMb }),
     };
     return { ok: true, data };
+}
+/**
+ * 解析媒体上限（MB）→ 字节数，缺省 {@link DEFAULT_MEDIA_MAX_MB}。
+ *
+ * 单独抽出来是因为入站（判 `fileLength`）与出站（判本地文件大小）都要用同一个值，
+ * 两处各写一遍默认值迟早漂移。
+ */
+export function resolveMediaMaxBytes(mediaMaxMb) {
+    const mb = mediaMaxMb ?? DEFAULT_MEDIA_MAX_MB;
+    return mb * 1024 * 1024;
 }
 /** bind 时 controller 必须写入的字段（缺任何一个渠道都不工作；供测试与文档引用） */
 export const EVO_CHANNEL_CONFIG_REQUIRED_FIELDS = ["evoBaseUrl", "evoApiKey"];
@@ -186,6 +220,11 @@ export const EVO_CHANNEL_CONFIG_JSON_SCHEMA = {
         evoInstanceId: { type: "string" },
         dmPolicy: { type: "string", enum: ["open", "allowlist", "pairing"] },
         allowFrom: { type: "array", items: { type: "string" } },
+        mediaMaxMb: {
+            type: "integer",
+            minimum: MEDIA_MAX_MB_MIN,
+            maximum: MEDIA_MAX_MB_MAX,
+        },
         accounts: { type: "object" },
     },
     required: ["evoBaseUrl", "evoApiKey"],
@@ -221,6 +260,11 @@ export const evoChannelConfigUiHints = {
     allowFrom: {
         label: "Allowed senders",
         help: 'Use ["*"] together with dmPolicy "open". An absent list plus pairing silently blocks every customer.',
+    },
+    mediaMaxMb: {
+        label: "Media size limit (MB)",
+        help: `Max size for inbound/outbound media files. Default ${DEFAULT_MEDIA_MAX_MB} MB. Images are additionally capped at WhatsApp's own 5 MB.`,
+        advanced: true,
     },
     enabled: { label: "Enabled", advanced: true },
 };

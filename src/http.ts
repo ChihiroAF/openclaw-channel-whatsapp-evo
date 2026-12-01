@@ -14,12 +14,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { ChannelLogger } from "./logger.js";
 import { EVO_INSTANCE_HEADER, MAX_WEBHOOK_BODY_BYTES } from "./constants.js";
-import { parseEvoWebhook, type EvoTextMessage } from "./payload.js";
+import { parseEvoWebhook, type EvoIncomingMessage } from "./payload.js";
 
 export type WabaEvoHttpHandlerParams = {
   logger: ChannelLogger;
-  /** 把一条已解析的文本消息交给 agent；`instanceName` 来自请求头 */
-  dispatch: (message: EvoTextMessage, instanceName: string) => Promise<void>;
+  /** 把一条已解析的入站消息（文本/媒体/暂不支持的媒体）交给 agent；`instanceName` 来自请求头 */
+  dispatch: (inbound: EvoIncomingMessage, instanceName: string) => Promise<void>;
   /** 便于测试注入 */
   bodyLimitBytes?: number;
 };
@@ -107,7 +107,7 @@ export function createWabaEvoHttpHandler(params: WabaEvoHttpHandlerParams) {
     const parsed = parseEvoWebhook(raw.body);
 
     if (parsed.kind === "skip") {
-      // **正常路径**：回执、连接状态、自己发的消息、群消息、媒体（v1 不投递）都走这里。
+      // **正常路径**：回执、连接状态、自己发的消息、群消息、贴纸等走这里。
       // 记 INFO 即可，便于联调时判断"是没收到事件"还是"收到了但被判定为不可投递"。
       params.logger.info?.(
         `[whatsapp-evo] inbound skipped (reason=${parsed.reason}` +
@@ -118,32 +118,24 @@ export function createWabaEvoHttpHandler(params: WabaEvoHttpHandlerParams) {
       return;
     }
 
-    if (parsed.kind === "media") {
-      // v1 明确不做媒体：只记日志 + 200，避免 controller 侧出现"转发失败"的噪声，
-      // 同时让运维能从这行日志看出"客户其实发了图片，只是我们没处理"。
-      params.logger.info?.(
-        `[whatsapp-evo] media message not delivered in v1 (type=${parsed.mediaType}, ` +
-          `wamid=${parsed.wamid}, instance=${instanceName || "<missing header>"})`,
-      );
-      sendText(res, 200, "media-ignored");
-      return;
-    }
+    // ⚠️ **先回 200，再异步处理**（不要 await dispatch）。
+    //
+    // 原因：一轮处理要等整个 agent turn，媒体消息还要多一次"回查 EVO 取字节"；
+    // 而 controller 的转发超时是 10s（`WhatsApp.ForwardTimeoutSeconds`）⇒ 同步 await
+    // 会让 controller 每次都记 `ALERT forward failed ... timeout`（消息其实没丢，纯噪声），
+    // 加了媒体之后只会更频繁。
+    //
+    // 代价必须交代清楚：**插件侧失败不再体现为 HTTP 状态码**，controller 日志里看不出插件报错。
+    // 所以失败一律在本函数里记 ERROR（带 wamid），排查时看实例 Pod 日志。
+    sendText(res, 200, parsed.kind === "media" ? "media-accepted" : "accepted");
 
-    try {
-      await params.dispatch(parsed.message, instanceName);
-    } catch (error) {
-      // 这里的失败必须让 controller 看见：它会把转发结果（含状态码）写进自己的日志，
-      // 而 controller 已经先给 EVO 回过 200，所以不会造成上游重试风暴。
+    void params.dispatch(parsed, instanceName).catch((error) => {
       params.logger.error?.(
-        `[whatsapp-evo] inbound dispatch failed (wamid=${parsed.message.wamid}): ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        `[whatsapp-evo] inbound dispatch failed (200 already returned, wamid=${
+          parsed.message.wamid || "unknown"
+        }, kind=${parsed.kind}): ${error instanceof Error ? error.message : String(error)}`,
       );
-      sendText(res, 500, "dispatch failed");
-      return;
-    }
-
-    sendText(res, 200, "ok");
+    });
   };
 }
 

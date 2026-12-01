@@ -5,6 +5,7 @@ import {
   EvoClient,
   EvoClientError,
   buildSendTextBody,
+  detectEvoBodyFailure,
   extractEvoMessageId,
   extractEvoStatus,
   normalizeEvoBaseUrl,
@@ -229,4 +230,57 @@ test("EvoClient.sendText 对 2xx 但非 JSON 响应体不视为失败", async ()
 
   const result = await client.sendText({ instanceName: "inst", number: "8613800138000", text: "hi" });
   assert.deepEqual(result, { messageId: "", status: "", httpStatus: 201 });
+});
+
+// ─────────────────────────────────────────────────────────────
+// 2xx 里包错误：2026-11-27 在 UAT 上实测到 EVO 把 Meta 的鉴权错误
+// 用 HTTP 201 返回，只判 response.ok 会记成"发送成功"。这里锁死行为。
+// ─────────────────────────────────────────────────────────────
+
+test("detectEvoBodyFailure 认出实测的 201+OAuthException 载荷", () => {
+  const reason = detectEvoBodyFailure({
+    message: "Authentication Error",
+    code: 190,
+    type: "OAuthException",
+  });
+  assert.equal(reason, "code=190 Authentication Error OAuthException");
+});
+
+test("detectEvoBodyFailure 认出 EVO 自身的错误形态", () => {
+  const reason = detectEvoBodyFailure({
+    status: 400,
+    error: "Bad Request",
+    response: { message: ["Message not found"] },
+  });
+  assert.equal(reason, "status=400 Bad Request Message not found");
+});
+
+test("detectEvoBodyFailure 对正常响应返回 undefined（不能误杀）", () => {
+  assert.equal(detectEvoBodyFailure({ key: { id: "wamid.OK" }, status: "PENDING" }), undefined);
+  assert.equal(detectEvoBodyFailure({ code: 200, message: "ok" }), undefined);
+  assert.equal(detectEvoBodyFailure(undefined), undefined);
+  assert.equal(detectEvoBodyFailure("plain text"), undefined);
+});
+
+test("sendText 遇到 201+错误体时必须抛 EvoClientError（不能静默当成功）", async () => {
+  const captured: Captured[] = [];
+  const client = new EvoClient({
+    baseUrl: "https://evo.example.com",
+    apiKey: "k",
+    fetchImpl: captureFetch(
+      () => jsonResponse({ message: "Authentication Error", code: 190, type: "OAuthException" }, 201),
+      captured,
+    ),
+  });
+
+  await assert.rejects(
+    () => client.sendText({ instanceName: "inst", number: "8613800138000", text: "hi" }),
+    (error: unknown) => {
+      assert.ok(error instanceof EvoClientError);
+      assert.equal(error.httpStatus, 201);
+      assert.match(error.message, /Authentication Error/);
+      assert.match(error.responseExcerpt, /OAuthException/);
+      return true;
+    },
+  );
 });

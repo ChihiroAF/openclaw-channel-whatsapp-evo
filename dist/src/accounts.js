@@ -9,7 +9,7 @@
  * 本模块也能独立编译与测试。
  */
 import { checkEvoAccessConfig, parseEvoChannelConfig } from "./config-fields.js";
-import { WABA_EVO_CHANNEL_ID } from "./constants.js";
+import { DEFAULT_MEDIA_MAX_MB, WABA_EVO_CHANNEL_ID } from "./constants.js";
 /** v1 只有单账号；保留常量是为了与核心的多账号约定兼容 */
 export const DEFAULT_ACCOUNT_ID = "default";
 function asRecord(value) {
@@ -57,6 +57,7 @@ function unconfiguredAccount(accountId, reason) {
         evoApiKey: "",
         dmPolicy: "pairing",
         allowFrom: [],
+        mediaMaxMb: DEFAULT_MEDIA_MAX_MB,
         ...(reason === undefined ? {} : { configError: reason }),
     };
 }
@@ -103,6 +104,7 @@ export function resolveEvoAccount(params) {
         ...(config.evoInstanceId === undefined ? {} : { evoInstanceId: config.evoInstanceId }),
         dmPolicy: config.dmPolicy ?? "pairing",
         allowFrom: config.allowFrom ?? [],
+        mediaMaxMb: config.mediaMaxMb ?? DEFAULT_MEDIA_MAX_MB,
         ...(accessWarning === undefined ? {} : { accessWarning }),
     };
 }

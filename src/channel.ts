@@ -18,6 +18,7 @@ import {
 } from "./constants.js";
 import { startWabaEvoGatewayAccount } from "./gateway.js";
 import { getChannelLogger } from "./logger.js";
+import { sendEvoMediaFromUrl } from "./outbound-media.js";
 import { sendEvoText } from "./outbound.js";
 import type { ChannelPlugin } from "./runtime-api.js";
 import { wabaEvoChannelStatus } from "./status.js";
@@ -51,7 +52,10 @@ export function normalizeWabaEvoTarget(raw: string): string | undefined {
 
 const wabaEvoMessageAdapter = defineChannelMessageAdapter({
   id: WABA_EVO_CHANNEL_ID,
-  durableFinal: { capabilities: { text: true } },
+  // ⚠️ 这里的 `media: true` 决定核心**愿不愿意**把媒体交给本渠道。
+  // 只实现下面的 `send.media` 而漏掉这一句，现象是"AI 明明产出了图片，客户端啥也没收到"且不报错
+  // （与当年漏写 plugins.entries.<id>.enabled 同类）。
+  durableFinal: { capabilities: { text: true, media: true } },
   send: {
     text: async (ctx) => {
       const account = ctx.account as ResolvedEvoAccount;
@@ -77,6 +81,55 @@ const wabaEvoMessageAdapter = defineChannelMessageAdapter({
         receipt: createMessageReceiptFromOutboundResults({
           results: [{ channel: WABA_EVO_CHANNEL_ID, messageId: result.messageId }],
           kind: "text",
+        }),
+      };
+    },
+    /**
+     * 主动发送媒体（message 工具 / 定时任务）。
+     *
+     * ⚠️ 与 `text` 一样：这条路径**没有** `X-Evo-Instance` 头，只能靠配置里的 `evoInstanceId`。
+     * ⚠️ 失败要抛错而不是静默返回：核心会把错误回报给发起发送的一方。
+     */
+    media: async (ctx) => {
+      const account = ctx.account as ResolvedEvoAccount;
+      const logger = getChannelLogger();
+      // 核心按单条媒体调用本适配器，正常给的是 `mediaUrl`；个别版本/路径可能只给 `mediaUrls`
+      const mediaUrl =
+        typeof ctx.mediaUrl === "string" && ctx.mediaUrl.trim() !== ""
+          ? ctx.mediaUrl
+          : Array.isArray(ctx.mediaUrls) && typeof ctx.mediaUrls[0] === "string"
+            ? ctx.mediaUrls[0]
+            : undefined;
+      if (mediaUrl === undefined) {
+        throw new Error("whatsapp-evo: send.media called without a mediaUrl");
+      }
+      // `ctx.mediaUrl` 由核心按 `loadOutboundMediaFromUrl` 的契约给出（本地路径 / media:// / http(s)）
+      const delivered = await sendEvoMediaFromUrl({
+        mediaUrl,
+        ...(typeof ctx.text === "string" && ctx.text.trim() !== "" ? { caption: ctx.text } : {}),
+        evoConfig: {
+          evoBaseUrl: account.evoBaseUrl,
+          evoApiKey: account.evoApiKey,
+          ...(account.evoInstanceId === undefined ? {} : { evoInstanceId: account.evoInstanceId }),
+        },
+        instanceNameFromHeader: "",
+        to: ctx.to,
+        mediaMaxMb: account.mediaMaxMb,
+        logger,
+        ...(Array.isArray(ctx.mediaLocalRoots) ? { mediaLocalRoots: ctx.mediaLocalRoots } : {}),
+      });
+      if (!delivered) {
+        throw new Error(
+          "whatsapp-evo: media was not sent (unsupported type, over size limit, or EVO rejected it); " +
+            "check the instance log for the [whatsapp-evo] outbound media lines",
+        );
+      }
+      // sendMedia 不回传 messageId 到这一层，这里只能给出"已发出"的语义
+      return {
+        messageId: "",
+        receipt: createMessageReceiptFromOutboundResults({
+          results: [{ channel: WABA_EVO_CHANNEL_ID, messageId: "" }],
+          kind: "media",
         }),
       };
     },

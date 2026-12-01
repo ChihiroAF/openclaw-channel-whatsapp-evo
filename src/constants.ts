@@ -34,11 +34,72 @@ export const DEFAULT_WEBHOOK_PATH = "/whatsapp-evo/webhook";
 /** controller 转发时下发的出站实例名请求头（EVO 的 instanceName） */
 export const EVO_INSTANCE_HEADER = "x-evo-instance";
 
-/** 入站 body 上限，与 controller 侧对齐（1MB） */
-export const MAX_WEBHOOK_BODY_BYTES = 1 << 20;
+/**
+ * 入站 body 上限，与 controller 侧对齐（32MB）。
+ *
+ * ⚠️ 为什么是 32MB 而不是 1MB：EVO 实例若开了 `webhookBase64`，媒体会以 base64 **内联**在
+ * webhook body 里（2MB 图片 ⇒ body ≈ 2.7MB）。两侧上限必须一致：
+ * controller 在 `desc/openclaw.api` 的 `/api` 组写了 `maxBytes: 33554432`。
+ * 业务侧真正的文件上限是 `channels.whatsapp-evo.mediaMaxMb`（默认 20MB），比它小，所以先命中业务闸门。
+ */
+export const MAX_WEBHOOK_BODY_BYTES = 32 * 1024 * 1024;
 
 /** 出站 EVO 请求超时 */
 export const EVO_REQUEST_TIMEOUT_MS = 15_000;
+
+/**
+ * 取媒体字节的专用超时。
+ *
+ * 比普通请求长：`getBase64FromMediaMessage` 要由 EVO 解密并回传整份文件，
+ * 20MB 文档在慢链路上很容易超过 15s。**只用于取媒体这一条链路**，不动全局超时。
+ */
+export const EVO_MEDIA_REQUEST_TIMEOUT_MS = 30_000;
+
+/**
+ * 媒体业务上限的默认值（MB）。可被 `channels.whatsapp-evo.mediaMaxMb` 覆盖。
+ *
+ * ⚠️ 命名与核心生态保持一致：核心用的是 `agents.defaults.mediaMaxMb`（小写 b，
+ * 见 openclaw `src/channels/plugins/media-limits.ts`）。不要写成 `mediaMaxMB`。
+ */
+export const DEFAULT_MEDIA_MAX_MB = 20;
+
+/** 媒体上限允许的配置范围（MB），越界视为配置错误而不是静默 clamp */
+export const MEDIA_MAX_MB_MIN = 1;
+export const MEDIA_MAX_MB_MAX = 100;
+
+/** WhatsApp 自身的硬上限：图片 5MB、文档 100MB（音频/视频本次不做） */
+export const WHATSAPP_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+export const WHATSAPP_DOCUMENT_MAX_BYTES = 100 * 1024 * 1024;
+
+/**
+ * 出站余量系数：base64 会膨胀约 33%，出站再按 0.75 收一道，
+ * 避免"业务上限刚好等于 EVO 的 body 上限"时被对端 413。
+ */
+export const OUTBOUND_MEDIA_SAFETY_RATIO = 0.75;
+
+/** 本次支持的媒体类型（入站解析用） */
+export const EVO_IMAGE_MESSAGE_TYPE = "imageMessage";
+export const EVO_DOCUMENT_MESSAGE_TYPE = "documentMessage";
+export const EVO_DOCUMENT_WITH_CAPTION_MESSAGE_TYPE = "documentWithCaptionMessage";
+
+/** 已知但本次不支持的媒体类型 → 给客户一句"暂不支持"，而不是静默 */
+export const EVO_UNSUPPORTED_NOTICE_TYPES = ["videoMessage", "audioMessage"] as const;
+
+/**
+ * 喂给 agent 的正文占位文案。
+ *
+ * 为什么不给空 body：部分模型会把"本轮没有正文"当成没有内容，回复质量不稳；
+ * 而且会话历史里一片空白，事后排查也看不出客户当时发了什么。
+ */
+export const MEDIA_PLACEHOLDER_IMAGE = "客户发来一张图片";
+export const MEDIA_PLACEHOLDER_DOCUMENT = "客户发来一个文档";
+export const MEDIA_PLACEHOLDER_VIDEO = "客户发来一段视频（暂不支持读取视频）";
+export const MEDIA_PLACEHOLDER_AUDIO = "客户发来一条语音（暂不支持读取语音）";
+
+/** 媒体取不到时追加给 agent 的说明（让它据实回复，而不是假装看过） */
+export const MEDIA_FETCH_FAILED_NOTICE = "（附件内容无法读取，请如实告知客户并建议其重发或改用文字描述）";
+/** 超过大小上限时追加的说明 */
+export const MEDIA_TOO_LARGE_NOTICE = "（附件超过大小上限，未读取内容，请如实告知客户）";
 
 /** WhatsApp 私聊 JID 后缀 */
 export const WHATSAPP_USER_JID_SUFFIX = "@s.whatsapp.net";
@@ -73,7 +134,13 @@ export const EVO_MESSAGE_UPSERT_EVENT_NORMALIZED = "messages.upsert";
 export const EVO_MESSAGE_TYPE_CONVERSATION = "conversation";
 export const EVO_MESSAGE_TYPE_EXTENDED_TEXT = "extendedTextMessage";
 
-/** v1 只做文本；这些 messageType 记为媒体（只记日志，不投递 AI） */
+/**
+ * 名字里带 Message 的「非文本」类型全表。
+ *
+ * 用途仅是**识别出这是媒体类消息**（不是文本、不必尝试取正文）；具体怎么处理要看
+ * `EVO_IMAGE_MESSAGE_TYPE` / `EVO_DOCUMENT_*` / `EVO_UNSUPPORTED_NOTICE_TYPES`：
+ * 图片与文档投递 AI，视频与音频回"暂不支持"，贴纸/位置/名片等仍然跳过。
+ */
 export const EVO_MEDIA_MESSAGE_TYPES = [
   "imageMessage",
   "audioMessage",

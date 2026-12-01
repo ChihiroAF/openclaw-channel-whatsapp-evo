@@ -20,6 +20,12 @@
  * 把手写校验留在本文件，既去掉了这个网络依赖，也保住了"纯逻辑可离线单测"。
  */
 
+import {
+  DEFAULT_MEDIA_MAX_MB,
+  MEDIA_MAX_MB_MAX,
+  MEDIA_MAX_MB_MIN,
+} from "./constants.js";
+
 /** 校验通过后的渠道配置（= controller 写入端的字段集） */
 export type EvoChannelConfig = {
   enabled?: boolean;
@@ -28,6 +34,11 @@ export type EvoChannelConfig = {
   evoInstanceId?: string;
   dmPolicy?: EvoDmPolicy;
   allowFrom?: string[];
+  /**
+   * 媒体文件大小上限（MB），缺省 20。
+   * ⚠️ 小写 b：与核心生态 `agents.defaults.mediaMaxMb` 的写法保持一致。
+   */
+  mediaMaxMb?: number;
 };
 
 /** 核心认的三种私聊准入策略 */
@@ -52,6 +63,7 @@ const DECLARED_KEYS = new Set([
   "evoInstanceId",
   "dmPolicy",
   "allowFrom",
+  "mediaMaxMb",
 ]);
 
 const DM_POLICIES: readonly string[] = ["open", "allowlist", "pairing"];
@@ -182,6 +194,26 @@ export function parseEvoChannelConfig(raw: unknown): ParseEvoChannelConfigResult
     }
   }
 
+  // 可选：正整数（媒体上限，MB）
+  let mediaMaxMb: number | undefined;
+  if (input["mediaMaxMb"] !== undefined) {
+    const value = input["mediaMaxMb"];
+    if (typeof value !== "number" || !Number.isInteger(value)) {
+      issues.push({
+        path: ["mediaMaxMb"],
+        message: `Expected integer, received ${describeType(value)}`,
+      });
+    } else if (value < MEDIA_MAX_MB_MIN || value > MEDIA_MAX_MB_MAX) {
+      // 越界**报错而不是 clamp**：静默夹一个值会让"配了 50MB 却只收到 20MB"极难排查
+      issues.push({
+        path: ["mediaMaxMb"],
+        message: `Expected integer in [${MEDIA_MAX_MB_MIN}, ${MEDIA_MAX_MB_MAX}], received ${value}`,
+      });
+    } else {
+      mediaMaxMb = value;
+    }
+  }
+
   if (issues.length > 0 || resolvedStrings.evoBaseUrl === undefined || resolvedStrings.evoApiKey === undefined) {
     return { ok: false, issues };
   }
@@ -193,8 +225,20 @@ export function parseEvoChannelConfig(raw: unknown): ParseEvoChannelConfigResult
     ...(evoInstanceId === undefined ? {} : { evoInstanceId }),
     ...(dmPolicy === undefined ? {} : { dmPolicy }),
     ...(allowFrom === undefined ? {} : { allowFrom }),
+    ...(mediaMaxMb === undefined ? {} : { mediaMaxMb }),
   };
   return { ok: true, data };
+}
+
+/**
+ * 解析媒体上限（MB）→ 字节数，缺省 {@link DEFAULT_MEDIA_MAX_MB}。
+ *
+ * 单独抽出来是因为入站（判 `fileLength`）与出站（判本地文件大小）都要用同一个值，
+ * 两处各写一遍默认值迟早漂移。
+ */
+export function resolveMediaMaxBytes(mediaMaxMb: number | undefined): number {
+  const mb = mediaMaxMb ?? DEFAULT_MEDIA_MAX_MB;
+  return mb * 1024 * 1024;
 }
 
 /** bind 时 controller 必须写入的字段（缺任何一个渠道都不工作；供测试与文档引用） */
@@ -221,6 +265,11 @@ export const EVO_CHANNEL_CONFIG_JSON_SCHEMA = {
     evoInstanceId: { type: "string" },
     dmPolicy: { type: "string", enum: ["open", "allowlist", "pairing"] },
     allowFrom: { type: "array", items: { type: "string" } },
+    mediaMaxMb: {
+      type: "integer",
+      minimum: MEDIA_MAX_MB_MIN,
+      maximum: MEDIA_MAX_MB_MAX,
+    },
     accounts: { type: "object" },
   },
   required: ["evoBaseUrl", "evoApiKey"],
@@ -258,6 +307,11 @@ export const evoChannelConfigUiHints = {
   allowFrom: {
     label: "Allowed senders",
     help: 'Use ["*"] together with dmPolicy "open". An absent list plus pairing silently blocks every customer.',
+  },
+  mediaMaxMb: {
+    label: "Media size limit (MB)",
+    help: `Max size for inbound/outbound media files. Default ${DEFAULT_MEDIA_MAX_MB} MB. Images are additionally capped at WhatsApp's own 5 MB.`,
+    advanced: true,
   },
   enabled: { label: "Enabled", advanced: true },
 } as const;

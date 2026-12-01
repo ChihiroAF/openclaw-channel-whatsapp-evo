@@ -28,8 +28,9 @@ OpenClaw 渠道插件 —— **WhatsApp，经 EVO 平台（Evolution API）收�
 | EVO 事件 → 定位 claw → **原样转发** | **controller** | 转发用**原始 body 字节**，不做任何改写 |
 | 事件过滤（只放行「新消息」） | **controller**（兜底） + **本插件**（冗余） | 插件侧 `payload.ts` 里再判一次，兼容 v1/v2 两种事件名写法 |
 | 入站解析（号码 / 文本 / 媒体识别） | **本插件** | 全程宽松容错，异常只降级成"跳过 + 原因"，绝不抛 |
+| 入站媒体取字节 + 落盘 | **本插件** | 两级取字节（内联 base64 → EVO 回查）+ 大小闸门 + `saveMediaBuffer` |
 | 派发给 agent | **本插件** | 三步链路：路由 → 准入 → dispatch |
-| 出站回复（`/message/sendText`） | **本插件** | 直连 EVO，不带 controller |
+| 出站回复（`/message/sendText`、`/message/sendMedia`） | **本插件** | 直连 EVO，不带 controller |
 | `dmPolicy` / `allowFrom` 准入判定 | **openclaw 核心** | 插件**不**自己再拦一层，避免两边规则打架 |
 
 ## 配置（由 controller 在 bind 时写入实例的 `openclaw.json`）
@@ -272,12 +273,40 @@ openclaw plugins install git:github.com/ChihiroAF/openclaw-channel-whatsapp-evo@
 
 ⇒ **本仓库不出现 `waba-evo`**（那是两者混出来的第三个词）。
 
-## v1 范围与已知取舍
+## 能力范围与已知取舍
 
-- ✅ 文本消息双向打通。
-- ⛔ **媒体（图片/语音/文件等）不投递**：只记一条 INFO 日志并丢弃。
+| 能力 | 状态 | 说明 |
+|---|---|---|
+| 文本 | ✅ 双向 | |
+| **图片** `imageMessage` | ✅ 双向 | 入站读 `caption` 作正文；上限取 `min(5MB, mediaMaxMb)`（5MB 是 WhatsApp 自身限制） |
+| **文档** `documentMessage` / `documentWithCaptionMessage` | ✅ 双向 | 出站必带 `fileName`；上限 `mediaMaxMb`（默认 20MB） |
+| 视频 / 语音 | ⛔ 不读不发 | 回一句"暂不支持"，**不静默**（语音待转写模型接入后再开，`payload.ts` 已保留识别） |
+| 贴纸 / 位置 / 名片 | ⛔ 跳过 | 不是"文件"，不计入媒体 |
+
+### 媒体是怎么走的（2026-11 新增）
+
+```
+入站：EVO webhook ─→ ①载荷内联 base64（webhookBase64=true 时才有）
+                    └→ ②POST /chat/getBase64FromMediaMessage/{instance}   ← 主路径
+        → 解码 → saveMediaBuffer 落盘 → 把**本地路径**交给 agent
+出站：agent 产出 mediaUrl(s) → loadOutboundMediaFromUrl 读字节 → base64
+        → POST /message/sendMedia/{instance}（文档带 fileName、文本当 caption）
+```
+
+- **为什么取媒体必须走 EVO 回查**：payload 里的 `media.url` 是 WhatsApp 的**端到端加密**地址
+  （带 `mediaKey`/`directPath`/`fileEncSha256`），直连只能拿到密文；Cloud API 模式还要 Meta token。
+  只有 EVO 手里的凭证能解开。
+- **base64 只存在于"EVO → 插件"这一跳**，落盘后 agent 看到的是普通文件路径。
+  内存峰值约为文件大小的 2.4 倍（base64 字符串 + 解码 buffer），所以 `mediaMaxMb` 是硬闸门。
+- **两条上限别混**：`mediaMaxMb`（业务：允许多大文件，默认 20）与 webhook body 上限
+  （传输：32MB，`desc/openclaw.api` 的 `/api` 组 + `MAX_WEBHOOK_BODY_BYTES`）是两回事。
+
+### 仍然存在的取舍
+
 - ⛔ **无入站鉴权**（路由 `auth: "plugin"`，v1 不做不可猜 token / IP 白名单）。
 - ⛔ **不做 wamid 去重**（依赖 EVO 侧去重）。
 - ⛔ 群消息（`@g.us`）与广播消息（`@broadcast`）直接丢弃。
+- ⚠️ 入站先回 200 再异步处理（避免 controller 10s 转发超时噪声）⇒ **插件侧失败不再体现为 HTTP 状态码**，
+  排查看实例 Pod 日志里的 `[whatsapp-evo]` 行。
 
 以上都是为按期交付**主动接受的债**，详见需求文档 §7.2；v2 清单见开发文档 §8。

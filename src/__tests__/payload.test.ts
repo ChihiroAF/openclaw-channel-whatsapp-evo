@@ -7,6 +7,7 @@ import {
   normalizeEvoEventName,
   normalizeWhatsAppNumber,
   parseEvoWebhook,
+  parseFileLengthBytes,
   resolveMessageType,
 } from "../payload.js";
 
@@ -171,16 +172,134 @@ test("群消息与广播消息跳过", () => {
   assert.equal(broadcast.kind === "skip" ? broadcast.reason : "", "broadcast_message");
 });
 
-test("媒体消息识别为 media（v1 只记日志，不投递 AI）", () => {
+test("图片消息解析为 media，带 caption / mimetype / fileLength（Long 形态）", () => {
   const result = parseEvoWebhook(
-    v1Payload({ message: { imageMessage: { url: "https://x" } }, messageType: "imageMessage" }),
+    v1Payload({
+      message: {
+        imageMessage: {
+          url: "https://mmg.whatsapp.net/encrypted",
+          mimetype: "image/jpeg",
+          caption: "  帮我看下这张图  ",
+          fileLength: { low: 78705, high: 0, unsigned: true },
+        },
+      },
+      messageType: "imageMessage",
+    }),
   );
   assert.equal(result.kind, "media");
   if (result.kind !== "media") {
     return;
   }
-  assert.equal(result.mediaType, "imageMessage");
-  assert.equal(result.senderNumber, "8613800138000");
+  assert.equal(result.message.mediaKind, "image");
+  assert.equal(result.message.messageType, "imageMessage");
+  assert.equal(result.message.caption, "帮我看下这张图");
+  assert.equal(result.message.mimetype, "image/jpeg");
+  // ⚠️ protobuf Long 必须被解成字节数，直接 Number() 会得到 NaN
+  assert.equal(result.message.fileLengthBytes, 78705);
+  assert.equal(result.message.senderNumber, "8613800138000");
+  assert.equal(result.message.senderName, "客户甲");
+  assert.equal(result.message.wamid, "wamid.V1");
+});
+
+test("documentWithCaptionMessage 解一层嵌套后能取到 caption 与 fileName", () => {
+  const result = parseEvoWebhook(
+    v1Payload({
+      message: {
+        documentWithCaptionMessage: {
+          message: {
+            documentMessage: {
+              fileName: "报价单.pdf",
+              mimetype: "application/pdf",
+              caption: "这是本月的报价",
+              fileLength: 645874,
+            },
+          },
+        },
+      },
+      messageType: "documentWithCaptionMessage",
+    }),
+  );
+  assert.equal(result.kind, "media");
+  if (result.kind !== "media") {
+    return;
+  }
+  assert.equal(result.message.mediaKind, "document");
+  assert.equal(result.message.caption, "这是本月的报价");
+  assert.equal(result.message.fileName, "报价单.pdf");
+  assert.equal(result.message.fileLengthBytes, 645874);
+});
+
+test("documentMessage 缺 fileName 时回退 title", () => {
+  const result = parseEvoWebhook(
+    v1Payload({
+      message: { documentMessage: { title: "INVOICE.pdf", mimetype: "application/pdf" } },
+      messageType: "documentMessage",
+    }),
+  );
+  assert.equal(result.kind === "media" ? result.message.fileName : undefined, "INVOICE.pdf");
+  assert.equal(result.kind === "media" ? result.message.caption : "x", "");
+});
+
+test("视频/语音走 unsupported_media（不静默，由上层回一句暂不支持）", () => {
+  const video = parseEvoWebhook(
+    v1Payload({ message: { videoMessage: { mimetype: "video/mp4" } }, messageType: "videoMessage" }),
+  );
+  assert.equal(video.kind, "unsupported_media");
+  assert.equal(video.kind === "unsupported_media" ? video.message.messageType : "", "videoMessage");
+
+  const audio = parseEvoWebhook(
+    v1Payload({ message: { audioMessage: { ptt: true } }, messageType: "audioMessage" }),
+  );
+  assert.equal(audio.kind, "unsupported_media");
+  assert.equal(audio.kind === "unsupported_media" ? audio.message.senderName : "", "客户甲");
+});
+
+test("贴纸 / 位置等仍然 skip（不是文件，不进 AI）", () => {
+  for (const messageType of ["stickerMessage", "locationMessage", "contactMessage"]) {
+    const result = parseEvoWebhook(
+      v1Payload({ message: { [messageType]: {} }, messageType }),
+    );
+    assert.equal(result.kind, "skip", `${messageType} 应被跳过`);
+    assert.equal(result.kind === "skip" ? result.reason : "", "unsupported_payload");
+  }
+});
+
+test("内联 base64 走宽表查找（data / message / 媒体节点三处任一）", () => {
+  const inline = "A".repeat(80);
+  const onNode = parseEvoWebhook(
+    v1Payload({
+      message: { imageMessage: { base64: inline, mimetype: "image/png" } },
+      messageType: "imageMessage",
+    }),
+  );
+  assert.equal(onNode.kind === "media" ? onNode.message.inlineBase64 : undefined, inline);
+
+  const onData = parseEvoWebhook(
+    v1Payload({
+      message: { imageMessage: { mimetype: "image/png" } },
+      messageType: "imageMessage",
+      base64: inline,
+    }),
+  );
+  assert.equal(onData.kind === "media" ? onData.message.inlineBase64 : undefined, inline);
+
+  // 过短的 base64 视为误命中（标志位之类），不能当文件
+  const tooShort = parseEvoWebhook(
+    v1Payload({
+      message: { imageMessage: { base64: "abc", mimetype: "image/png" } },
+      messageType: "imageMessage",
+    }),
+  );
+  assert.equal(tooShort.kind === "media" ? tooShort.message.inlineBase64 : undefined, undefined);
+});
+
+test("parseFileLengthBytes 兼容数字 / Long / 字符串三种形态", () => {
+  assert.equal(parseFileLengthBytes(78705), 78705);
+  assert.equal(parseFileLengthBytes({ low: 78705, high: 0, unsigned: true }), 78705);
+  assert.equal(parseFileLengthBytes("78705"), 78705);
+  assert.equal(parseFileLengthBytes(undefined), undefined);
+  assert.equal(parseFileLengthBytes({ unsigned: true }), undefined);
+  assert.equal(parseFileLengthBytes("abc"), undefined);
 });
 
 test("异常输入不抛异常，只返回 skip", () => {

@@ -18,6 +18,7 @@
           "evoInstanceId": { "type": "string" },
           "dmPolicy": { "type": "string", "enum": ["open", "allowlist", "pairing"] },
           "allowFrom": { "type": "array", "items": { "type": "string" } },
+          "mediaMaxMb": { "type": "integer", "minimum": 1, "maximum": 100 },
           "accounts": { "type": "object" }
         },
         "required": ["evoBaseUrl", "evoApiKey"]
@@ -44,6 +45,11 @@
         "allowFrom": {
           "label": "Allowed senders",
           "help": "Use [\"*\"] together with dmPolicy \"open\". An absent list plus pairing silently blocks every customer."
+        },
+        "mediaMaxMb": {
+          "label": "Media size limit (MB)",
+          "advanced": true,
+          "help": "Max size for inbound/outbound media files. Default 20 MB. Images are additionally capped at WhatsApp's own 5 MB."
         }
       }
     }

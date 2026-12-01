@@ -202,11 +202,99 @@ export class EvoClient {
     number: string;
     text: string;
   }): Promise<EvoSendResult> {
-    const instanceName = params.instanceName.trim();
-    if (instanceName === "") {
-      throw new Error("EVO instance name is missing (no X-Evo-Instance header and no evoInstanceId in config)");
+    const instanceName = requireInstanceName(params.instanceName, "sendText");
+    const { parsed, httpStatus } = await this.postJson({
+      label: "sendText",
+      path: `/message/sendText/${encodeURIComponent(instanceName)}`,
+      body: buildSendTextBody(params.number, params.text),
+    });
+    return {
+      messageId: extractEvoMessageId(parsed),
+      status: extractEvoStatus(parsed),
+      httpStatus,
+    };
+  }
+
+  /**
+   * 发送媒体消息（图片 / 文档）。
+   *
+   * `media` 传 **base64 原文**（不带 `data:` 前缀也可以，EVO 两种都认）。
+   * 为什么不用 URL：实例里的文件是本地路径，EVO 访问不到；实例也没有公网入口，
+   * 给不出可回拉的地址。所以出站只能把字节塞进请求体（媒体方案 §4.2）。
+   */
+  async sendMedia(params: {
+    instanceName: string;
+    number: string;
+    mediaType: EvoOutboundMediaType;
+    mimetype: string;
+    base64: string;
+    caption?: string | undefined;
+    fileName?: string | undefined;
+  }): Promise<EvoSendResult> {
+    const instanceName = requireInstanceName(params.instanceName, "sendMedia");
+    const { parsed, httpStatus } = await this.postJson({
+      label: "sendMedia",
+      path: `/message/sendMedia/${encodeURIComponent(instanceName)}`,
+      body: buildSendMediaBody(params),
+    });
+    return {
+      messageId: extractEvoMessageId(parsed),
+      status: extractEvoStatus(parsed),
+      httpStatus,
+    };
+  }
+
+  /**
+   * 取入站媒体的 base64。
+   *
+   * ★ 这是取媒体的**主路径**：payload 里的 `url` 是端到端加密地址（带 mediaKey），
+   * 直连只能拿到密文；Cloud API 模式还要 Meta token。只有 EVO 手里的凭证能解开，
+   * 所以必须让它代取。
+   *
+   * `convertToMp4: false` —— 音频保持原始容器，不转码（本次虽不做音频，参数仍按最保守值给）。
+   */
+  async getMediaBase64(params: {
+    instanceName: string;
+    wamid: string;
+  }): Promise<{ base64: string; mimetype?: string }> {
+    const instanceName = requireInstanceName(params.instanceName, "getBase64FromMediaMessage");
+    if (params.wamid.trim() === "") {
+      throw new EvoClientError(
+        "getBase64FromMediaMessage requires a non-empty message id (wamid)",
+        0,
+        "",
+      );
     }
-    const url = `${this.baseUrl}/message/sendText/${encodeURIComponent(instanceName)}`;
+    const { parsed } = await this.postJson({
+      label: "getBase64FromMediaMessage",
+      path: `/chat/getBase64FromMediaMessage/${encodeURIComponent(instanceName)}`,
+      body: { message: { key: { id: params.wamid } }, convertToMp4: false },
+    });
+    const base64 = extractMediaBase64(parsed);
+    if (base64 === undefined) {
+      throw new EvoClientError(
+        "getBase64FromMediaMessage returned no base64 payload",
+        200,
+        truncate(JSON.stringify(parsed ?? null)),
+      );
+    }
+    const mimetype = extractMediaMimetype(parsed);
+    return { base64, ...(mimetype === undefined ? {} : { mimetype }) };
+  }
+
+  /**
+   * 统一的 POST + 错误归一。
+   *
+   * 抽出来的理由：三个端点（sendText / sendMedia / getBase64）的错误分类必须一致 ——
+   * 上层靠 `EvoClientError.httpStatus` 与 `timedOut` 区分"EVO 拒了"还是"网络慢"，
+   * 各写一份迟早漂移。
+   */
+  private async postJson(params: {
+    label: string;
+    path: string;
+    body: unknown;
+  }): Promise<{ parsed: unknown; httpStatus: number; rawBody: string }> {
+    const url = `${this.baseUrl}${params.path}`;
 
     let response: Response;
     try {
@@ -216,7 +304,7 @@ export class EvoClient {
           "Content-Type": "application/json",
           apikey: this.apiKey,
         },
-        body: JSON.stringify(buildSendTextBody(params.number, params.text)),
+        body: JSON.stringify(params.body),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (error) {
@@ -224,8 +312,8 @@ export class EvoClient {
       const reason = error instanceof Error ? error.message : String(error);
       throw new EvoClientError(
         timedOut
-          ? `EVO sendText timed out after ${this.timeoutMs}ms`
-          : `EVO sendText request failed: ${reason}`,
+          ? `EVO ${params.label} timed out after ${this.timeoutMs}ms`
+          : `EVO ${params.label} request failed: ${reason}`,
         0,
         "",
         timedOut,
@@ -236,7 +324,7 @@ export class EvoClient {
 
     if (!response.ok) {
       throw new EvoClientError(
-        `EVO sendText rejected with HTTP ${response.status}`,
+        `EVO ${params.label} rejected with HTTP ${response.status}`,
         response.status,
         truncate(rawBody),
       );
@@ -246,14 +334,165 @@ export class EvoClient {
     try {
       parsed = rawBody.trim() === "" ? undefined : JSON.parse(rawBody);
     } catch {
-      // 201 + 非 JSON 响应体：不视为失败（消息可能已发出），但 messageId 取不到
+      // 2xx + 非 JSON 响应体：不视为失败（消息可能已发出），但 messageId 取不到
       parsed = undefined;
     }
 
-    return {
-      messageId: extractEvoMessageId(parsed),
-      status: extractEvoStatus(parsed),
-      httpStatus: response.status,
-    };
+    // ⚠️ EVO 会把**上游 Meta 的错误**包在 2xx 里返回。2026-11-27 实测：
+    //   POST /message/sendText → HTTP 201，body = {"message":"Authentication Error","code":190,"type":"OAuthException"}
+    // 只判 `response.ok` 就会把它当成"发送成功"并记 debug 日志，实际一条都没发出去 —— 典型的静默假成功。
+    // 因此 2xx 也要扫一遍 body。
+    const bodyFailure = detectEvoBodyFailure(parsed);
+    if (bodyFailure !== undefined) {
+      throw new EvoClientError(
+        `EVO ${params.label} returned an error inside a ${response.status} response: ${bodyFailure}`,
+        response.status,
+        truncate(rawBody),
+      );
+    }
+
+    return { parsed, httpStatus: response.status, rawBody };
   }
+}
+
+/**
+ * 从 2xx 的响应体里识别"其实是错误"的载荷。
+ *
+ * 覆盖三种实测/已知形态：
+ *  1. `{"message":"Authentication Error","code":190,"type":"OAuthException"}`（Meta 透传，实测）
+ *  2. `{"status":400,"error":"Bad Request","response":{"message":["..."]}}`（EVO 自身错误）
+ *  3. `{"error":"..."}` / `{"error":{"message":"..."}}`
+ *
+ * 返回一句可读原因；判定为正常响应时返回 undefined。
+ */
+export function detectEvoBodyFailure(parsed: unknown): string | undefined {
+  const root = asRecord(parsed);
+  if (root === undefined) {
+    return undefined;
+  }
+
+  // 形态 1：Meta 的错误码。
+  //
+  // ⚠️ 不能用 `code >= 400` 判断：Meta 的错误码**不是 HTTP 状态**，190（token 失效）、
+  // 131030（收件人不在白名单）、131047（超出 24h 窗口）都小于 400；
+  // 反过来 `code: 200` 这种"成功码"也不该被当成错误。
+  // 判据 = ①响应里没有消息 ID（成功的 sendText/sendMedia 一定带 `key.id`/`id`）
+  //        + ②code 不在 2xx 区间。
+  const code = root["code"];
+  if (typeof code === "number" && code >= 200 && code < 300) {
+    return undefined;
+  }
+  if (typeof code === "number" && !hasMessageId(root)) {
+    const message = asString(root["message"]) ?? "";
+    const type = asString(root["type"]) ?? "";
+    return [`code=${code}`, message, type].filter((s) => s !== "").join(" ");
+  }
+
+  // 形态 2：EVO 的 status 字段（正常响应里通常是 201/200 或字符串 "PENDING"）
+  const status = root["status"];
+  if (typeof status === "number" && status >= 400) {
+    const err = asString(root["error"]) ?? "";
+    const detail = extractEvoErrorMessage(root["response"]);
+    return [`status=${status}`, err, detail].filter((s) => s !== "").join(" ");
+  }
+
+  // 形态 3：error 字段
+  const error = root["error"];
+  if (typeof error === "string" && error.trim() !== "") {
+    return error.trim();
+  }
+  const errorRecord = asRecord(error);
+  if (errorRecord !== undefined) {
+    const message = asString(errorRecord["message"]) ?? JSON.stringify(errorRecord);
+    return message.slice(0, 200);
+  }
+
+  return undefined;
+}
+
+/** 响应里是否带消息 ID（成功发送的判据） */
+function hasMessageId(root: Record<string, unknown>): boolean {
+  const fromKey = asRecord(root["key"])?.["id"];
+  return typeof fromKey === "string" && fromKey !== "" ? true : typeof root["id"] === "string";
+}
+
+/** 取 `response.message`（可能是字符串数组）里的第一条 */
+function extractEvoErrorMessage(response: unknown): string {
+  const record = asRecord(response);
+  const message = record?.["message"];
+  if (typeof message === "string") {
+    return message;
+  }
+  if (Array.isArray(message) && typeof message[0] === "string") {
+    return message[0];
+  }
+  return "";
+}
+
+/** 出站媒体类型（EVO 的 mediatype 取值；视频本次不做） */
+export type EvoOutboundMediaType = "image" | "document";
+
+/**
+ * 组装 sendMedia 的 body。
+ *
+ * ⚠️ 三个容易踩的点（媒体方案 §2.1）：
+ *  1. `mediatype` 是**顶级小写字段**（v1 的 `mediaMessage` 嵌套写法已废弃）
+ *  2. `mimetype` 必须与 `mediatype` 自洽，否则接口 200 但客户端不显示
+ *  3. 文档必须带 `fileName`，否则 WhatsApp 侧展示异常
+ */
+export function buildSendMediaBody(params: {
+  number: string;
+  mediaType: EvoOutboundMediaType;
+  mimetype: string;
+  base64: string;
+  caption?: string | undefined;
+  fileName?: string | undefined;
+}): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    number: params.number,
+    mediatype: params.mediaType,
+    mimetype: params.mimetype,
+    media: params.base64,
+  };
+  if (params.caption !== undefined && params.caption.trim() !== "") {
+    body["caption"] = params.caption;
+  }
+  if (params.fileName !== undefined && params.fileName.trim() !== "") {
+    body["fileName"] = params.fileName;
+  }
+  return body;
+}
+
+/** 从 getBase64FromMediaMessage 的响应里取 base64（兼容 `data.base64` 嵌套） */
+export function extractMediaBase64(responseBody: unknown): string | undefined {
+  const root = asRecord(responseBody);
+  const direct = asString(root?.["base64"]);
+  if (direct !== undefined && direct !== "") {
+    return direct;
+  }
+  const nested = asString(asRecord(root?.["data"])?.["base64"]);
+  return nested !== undefined && nested !== "" ? nested : undefined;
+}
+
+/** 从响应里取 mimetype（有的版本叫 `mediaType`） */
+export function extractMediaMimetype(responseBody: unknown): string | undefined {
+  const root = asRecord(responseBody);
+  for (const value of [root?.["mimetype"], root?.["mediaType"], asRecord(root?.["data"])?.["mimetype"]]) {
+    const text = asString(value);
+    if (text !== undefined && text.trim() !== "") {
+      return text.trim();
+    }
+  }
+  return undefined;
+}
+
+/** 实例名必填校验：静默用错实例的后果是"把消息发到别人的号码上"，比失败严重得多 */
+function requireInstanceName(raw: string, label: string): string {
+  const instanceName = raw.trim();
+  if (instanceName === "") {
+    throw new Error(
+      `EVO instance name is missing for ${label} (no X-Evo-Instance header and no evoInstanceId in config)`,
+    );
+  }
+  return instanceName;
 }

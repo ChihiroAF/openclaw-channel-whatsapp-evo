@@ -22,7 +22,8 @@ export function createWabaEvoChannelPluginBase() {
     meta: { ...WABA_EVO_CHANNEL_META },
     // ⚠️ 只声明 direct：我们的入站解析会在更早一步丢掉群消息（`@g.us`）与广播消息，
     // 声明 "group" 只会让核心把不可能出现的东西也路由进来。
-    capabilities: { chatTypes: ["direct"] },
+    // `media: true`：入站可收图片/文档、出站可发图片/文档（视频与语音明确不支持）。
+    capabilities: { chatTypes: ["direct"], media: true },
     // ★ 热加载的技术保证：controller 在 bind 时改完实例 openclaw.json，
     // 核心据此前缀重读配置，**不需要重建 Pod**。
     reload: { configPrefixes: [`channels.${WABA_EVO_CHANNEL_ID}`] },

@@ -9,7 +9,7 @@
  * 本模块也能独立编译与测试。
  */
 import { checkEvoAccessConfig, parseEvoChannelConfig } from "./config-fields.js";
-import { WABA_EVO_CHANNEL_ID } from "./constants.js";
+import { DEFAULT_MEDIA_MAX_MB, WABA_EVO_CHANNEL_ID } from "./constants.js";
 
 /** v1 只有单账号；保留常量是为了与核心的多账号约定兼容 */
 export const DEFAULT_ACCOUNT_ID = "default";
@@ -26,6 +26,11 @@ export type ResolvedEvoAccount = {
   evoInstanceId?: string;
   dmPolicy: string;
   allowFrom: string[];
+  /**
+   * 媒体大小上限（MB）。**默认值已在此处应用**，调用方不需要再判 undefined。
+   * 入站判 `fileLength`、出站判本地文件大小都读这一个值。
+   */
+  mediaMaxMb: number;
   /** 配置不合法时的原因（用于 status 展示与启动日志，不含凭证值） */
   configError?: string;
   /** 准入配置会静默拦消息时的告警文案 */
@@ -88,6 +93,7 @@ function unconfiguredAccount(accountId: string, reason?: string): ResolvedEvoAcc
     evoApiKey: "",
     dmPolicy: "pairing",
     allowFrom: [],
+    mediaMaxMb: DEFAULT_MEDIA_MAX_MB,
     ...(reason === undefined ? {} : { configError: reason }),
   };
 }
@@ -142,6 +148,7 @@ export function resolveEvoAccount(params: {
     ...(config.evoInstanceId === undefined ? {} : { evoInstanceId: config.evoInstanceId }),
     dmPolicy: config.dmPolicy ?? "pairing",
     allowFrom: config.allowFrom ?? [],
+    mediaMaxMb: config.mediaMaxMb ?? DEFAULT_MEDIA_MAX_MB,
     ...(accessWarning === undefined ? {} : { accessWarning }),
   };
 }

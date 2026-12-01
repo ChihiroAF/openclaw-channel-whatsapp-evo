@@ -22,6 +22,7 @@
     "src/config-fields.ts",
     "src/accounts.ts",
     "src/payload.ts",
+    "src/media.ts",
     "src/evo-client.ts",
     "src/outbound.ts",
     "src/__tests__/**/*.ts"

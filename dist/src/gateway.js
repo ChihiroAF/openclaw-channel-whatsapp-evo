@@ -38,7 +38,7 @@ export async function startWabaEvoGatewayAccount(ctx) {
             logger,
             // 每个请求都重新按**当前配置**解析账户：这样 controller 改写 openclaw.json
             // （例如重新 bind、换 EVO 实例）之后，后续请求直接生效，不必等账户重启。
-            dispatch: async (message, instanceName) => {
+            dispatch: async (inbound, instanceName) => {
                 const account = resolveEvoAccount({
                     cfg: ctx.cfg,
                     accountId: ctx.account.accountId,
@@ -48,7 +48,7 @@ export async function startWabaEvoGatewayAccount(ctx) {
                     cfg: ctx.cfg,
                     channelRuntime,
                     logger,
-                    message,
+                    inbound,
                     instanceNameFromHeader: instanceName,
                 });
             },
