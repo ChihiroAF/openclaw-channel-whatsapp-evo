@@ -18,6 +18,7 @@ import {
 } from "./constants.js";
 import { startWabaEvoGatewayAccount } from "./gateway.js";
 import { getChannelLogger } from "./logger.js";
+import { resolveMediaMessageId } from "./message-id.js";
 import { sendEvoMediaFromUrl } from "./outbound-media.js";
 import { sendEvoText } from "./outbound.js";
 import type { ChannelPlugin } from "./runtime-api.js";
@@ -126,7 +127,7 @@ const wabaEvoMessageAdapter = defineChannelMessageAdapter({
         throw new Error("whatsapp-evo: send.media called without a mediaUrl");
       }
       // `ctx.mediaUrl` 由核心按 `loadOutboundMediaFromUrl` 的契约给出（本地路径 / media:// / http(s)）
-      const delivered = await sendEvoMediaFromUrl({
+      const result = await sendEvoMediaFromUrl({
         mediaUrl,
         ...(typeof ctx.text === "string" && ctx.text.trim() !== "" ? { caption: ctx.text } : {}),
         evoConfig: {
@@ -140,17 +141,20 @@ const wabaEvoMessageAdapter = defineChannelMessageAdapter({
         logger,
         ...(Array.isArray(ctx.mediaLocalRoots) ? { mediaLocalRoots: ctx.mediaLocalRoots } : {}),
       });
-      if (!delivered) {
+      if (!result.ok) {
         throw new Error(
-          "whatsapp-evo: media was not sent (unsupported type, over size limit, or EVO rejected it); " +
+          `whatsapp-evo: media was not sent (${result.reason}: ${result.detail}); ` +
             "check the instance log for the [whatsapp-evo] outbound media lines",
         );
       }
-      // sendMedia 不回传 messageId 到这一层，这里只能给出"已发出"的语义
+      // ⚠️ **不能返回空 messageId**：核心会判 `adapter_returned_no_identity` 并把这轮
+      // 回复整条 suppressed（客户收不到、日志还写着成功）。EVO 正常会给真实 id；
+      // 万一没给，塞一个合成 id（语义上"这条消息已交付给 EVO"）。
+      const mediaMessageId = resolveMediaMessageId(result.messageId);
       return {
-        messageId: "",
+        messageId: mediaMessageId,
         receipt: createMessageReceiptFromOutboundResults({
-          results: [{ channel: WABA_EVO_CHANNEL_ID, messageId: "" }],
+          results: [{ channel: WABA_EVO_CHANNEL_ID, messageId: mediaMessageId }],
           kind: "media",
         }),
       };

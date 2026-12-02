@@ -61,7 +61,7 @@ export async function sendEvoText(params) {
         throw error;
     }
     // ⚠️ NFR-3：日志里不出现完整号码，只留后四位
-    logger.debug?.(`[whatsapp-evo] text sent to ${maskRecipient(number)} via instance ${instanceName} ` +
+    logger.info?.(`[whatsapp-evo] text sent to ${maskRecipient(number)} via instance ${instanceName} ` +
         `(http=${result.httpStatus}, status=${result.status || "unknown"}, wamid=${result.messageId || "unknown"})`);
     return { messageId: result.messageId, to: number, evoStatus: result.status };
 }
@@ -113,7 +113,7 @@ export async function sendEvoMedia(params) {
         logger.error?.(`[whatsapp-evo] send media (${mediaType}) failed to ${maskRecipient(number)} via instance ${instanceName}: ${detail}`);
         throw error;
     }
-    logger.debug?.(`[whatsapp-evo] media (${mediaType}, ${mimetype}) sent to ${maskRecipient(number)} via instance ${instanceName} ` +
+    logger.info?.(`[whatsapp-evo] media (${mediaType}, ${mimetype}) sent to ${maskRecipient(number)} via instance ${instanceName} ` +
         `(http=${result.httpStatus}, status=${result.status || "unknown"}, wamid=${result.messageId || "unknown"})`);
     return { messageId: result.messageId, to: number, evoStatus: result.status };
 }

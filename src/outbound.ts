@@ -111,7 +111,7 @@ export async function sendEvoText(params: SendEvoTextParams): Promise<SendEvoTex
   }
 
   // ⚠️ NFR-3：日志里不出现完整号码，只留后四位
-  logger.debug?.(
+  logger.info?.(
     `[whatsapp-evo] text sent to ${maskRecipient(number)} via instance ${instanceName} ` +
       `(http=${result.httpStatus}, status=${result.status || "unknown"}, wamid=${result.messageId || "unknown"})`,
   );
@@ -189,7 +189,7 @@ export async function sendEvoMedia(params: SendEvoMediaParams): Promise<SendEvoT
     throw error;
   }
 
-  logger.debug?.(
+  logger.info?.(
     `[whatsapp-evo] media (${mediaType}, ${mimetype}) sent to ${maskRecipient(number)} via instance ${instanceName} ` +
       `(http=${result.httpStatus}, status=${result.status || "unknown"}, wamid=${result.messageId || "unknown"})`,
   );

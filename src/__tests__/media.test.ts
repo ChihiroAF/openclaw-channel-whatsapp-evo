@@ -412,3 +412,18 @@ test("buildMediaBody：corrupt 走专用文案，提示客户重发", () => {
   assert.match(body, /损坏/);
   assert.match(body, /重/);
 });
+
+// ─────────────────────────────────────────────────────────────
+// 出站交付凭证：核心拿到空 messageId 会判 adapter_returned_no_identity
+// 并把整条回复 suppressed（客户收不到、日志却写成功）—— 2026-12-02 实际踩到。
+// ─────────────────────────────────────────────────────────────
+test("resolveMediaMessageId：EVO 给了就透传，没给就合成非空 id", async () => {
+  const { resolveMediaMessageId } = await import("../message-id.js");
+  assert.equal(resolveMediaMessageId("wamid.ABC123"), "wamid.ABC123");
+  assert.equal(resolveMediaMessageId("  wamid.TRIM  "), "wamid.TRIM");
+
+  const synthesized = resolveMediaMessageId("");
+  assert.ok(synthesized.length > 0, "空 id 必须合成出非空值");
+  assert.match(synthesized, /^evo-media-/);
+  assert.notEqual(synthesized, resolveMediaMessageId(""), "每次应不同，避免核心做去重误判");
+});

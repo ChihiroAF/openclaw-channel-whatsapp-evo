@@ -229,7 +229,7 @@ export async function dispatchWabaEvoInbound(params: DispatchWabaEvoInboundParam
         let captionUsed = false;
         for (const mediaUrl of mediaUrls) {
           const caption = !captionUsed && replyText !== "" ? replyText : undefined;
-          const sent = await sendEvoMediaFromUrl({
+          const sentResult = await sendEvoMediaFromUrl({
             mediaUrl,
             ...(caption === undefined ? {} : { caption }),
             evoConfig,
@@ -239,7 +239,7 @@ export async function dispatchWabaEvoInbound(params: DispatchWabaEvoInboundParam
             logger,
             ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
           });
-          if (sent) {
+          if (sentResult.ok) {
             sentAnyMedia = true;
             deliveredAny = true;
             captionUsed = caption !== undefined;

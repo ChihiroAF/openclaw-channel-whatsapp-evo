@@ -24,9 +24,16 @@ function jsonResponse(body: unknown, status = 201): Response {
   });
 }
 
-function captureLogger(): { lines: string[]; logger: { debug: (m: string) => void } } {
+function captureLogger(): { lines: string[]; logger: { info: (m: string) => void; debug: (m: string) => void } } {
   const lines: string[] = [];
-  return { lines, logger: { debug: (message: string) => lines.push(message) } };
+  // 发送成功日志已提到 info（联调要肉眼可见），debug 仍收一份以兼容旧断言
+  return {
+    lines,
+    logger: {
+      info: (message: string) => lines.push(message),
+      debug: (message: string) => lines.push(message),
+    },
+  };
 }
 
 const baseConfig: EvoChannelConfig = {

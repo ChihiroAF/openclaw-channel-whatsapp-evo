@@ -15,7 +15,7 @@
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import { resolveOutboundMediaLimitBytes } from "./media.js";
 import { resolveOutboundMediaType, sendEvoMedia } from "./outbound.js";
-/** 发送一条出站媒体；成功 true，任何失败（含"类型不支持"）都返回 false */
+/** 发送一条出站媒体 */
 export async function sendEvoMediaFromUrl(params) {
     const { logger } = params;
     try {
@@ -33,14 +33,14 @@ export async function sendEvoMediaFromUrl(params) {
         if (mediaType === undefined) {
             logger.warn?.(`[whatsapp-evo] outbound media skipped: unsupported kind=${String(loaded.kind)} ` +
                 `type=${loaded.contentType ?? "unknown"} (video/audio are out of scope)`);
-            return false;
+            return { ok: false, reason: "unsupported", detail: `kind=${String(loaded.kind)} type=${loaded.contentType ?? "unknown"}` };
         }
         const limit = resolveOutboundMediaLimitBytes(mediaType, params.mediaMaxMb);
         if (loaded.buffer.length > limit) {
             logger.warn?.(`[whatsapp-evo] outbound media skipped: size ${loaded.buffer.length} exceeds limit ${limit}`);
-            return false;
+            return { ok: false, reason: "too-large", detail: `size ${loaded.buffer.length} > limit ${limit}` };
         }
-        await sendEvoMedia({
+        const sent = await sendEvoMedia({
             config: params.evoConfig,
             instanceNameFromHeader: params.instanceNameFromHeader,
             to: params.to,
@@ -52,11 +52,11 @@ export async function sendEvoMediaFromUrl(params) {
             logger,
             ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
         });
-        return true;
+        return { ok: true, messageId: sent.messageId ?? "", evoStatus: sent.evoStatus ?? "" };
     }
     catch (error) {
         logger.error?.(`[whatsapp-evo] outbound media failed (${params.mediaUrl}): ` +
             `${error instanceof Error ? error.message : String(error)}`);
-        return false;
+        return { ok: false, reason: "failed", detail: error instanceof Error ? error.message : String(error) };
     }
 }

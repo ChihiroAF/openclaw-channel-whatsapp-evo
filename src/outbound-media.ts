@@ -34,8 +34,22 @@ export type SendEvoMediaFromUrlParams = {
   fetchImpl?: typeof fetch;
 };
 
-/** 发送一条出站媒体；成功 true，任何失败（含"类型不支持"）都返回 false */
-export async function sendEvoMediaFromUrl(params: SendEvoMediaFromUrlParams): Promise<boolean> {
+/**
+ * 出站媒体的结果。
+ *
+ * ⚠️ 必须带上 `messageId`：2026-12-02 实测，核心拿到空 messageId 会判定
+ * `adapter_returned_no_identity` 并把整条消息 **suppressed**（客户什么都收不到），
+ * 报错却是"发送成功"。所以这里把 EVO 返回的真实 id 透传上去，
+ * EVO 没给时由调用方生成合成 id（见 channel.ts）。
+ */
+export type SendEvoMediaFromUrlResult =
+  | { ok: true; messageId: string; evoStatus: string }
+  | { ok: false; reason: "unsupported" | "too-large" | "failed"; detail: string };
+
+/** 发送一条出站媒体 */
+export async function sendEvoMediaFromUrl(
+  params: SendEvoMediaFromUrlParams,
+): Promise<SendEvoMediaFromUrlResult> {
   const { logger } = params;
   try {
     // 先用"文档上限"装载（比图片宽松），装载后再按实际类别卡一次 ——
@@ -58,7 +72,7 @@ export async function sendEvoMediaFromUrl(params: SendEvoMediaFromUrlParams): Pr
         `[whatsapp-evo] outbound media skipped: unsupported kind=${String(loaded.kind)} ` +
           `type=${loaded.contentType ?? "unknown"} (video/audio are out of scope)`,
       );
-      return false;
+      return { ok: false, reason: "unsupported", detail: `kind=${String(loaded.kind)} type=${loaded.contentType ?? "unknown"}` };
     }
 
     const limit = resolveOutboundMediaLimitBytes(mediaType, params.mediaMaxMb);
@@ -66,10 +80,10 @@ export async function sendEvoMediaFromUrl(params: SendEvoMediaFromUrlParams): Pr
       logger.warn?.(
         `[whatsapp-evo] outbound media skipped: size ${loaded.buffer.length} exceeds limit ${limit}`,
       );
-      return false;
+      return { ok: false, reason: "too-large", detail: `size ${loaded.buffer.length} > limit ${limit}` };
     }
 
-    await sendEvoMedia({
+    const sent = await sendEvoMedia({
       config: params.evoConfig,
       instanceNameFromHeader: params.instanceNameFromHeader,
       to: params.to,
@@ -82,12 +96,12 @@ export async function sendEvoMediaFromUrl(params: SendEvoMediaFromUrlParams): Pr
       logger,
       ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
     });
-    return true;
+    return { ok: true, messageId: sent.messageId ?? "", evoStatus: sent.evoStatus ?? "" };
   } catch (error) {
     logger.error?.(
       `[whatsapp-evo] outbound media failed (${params.mediaUrl}): ` +
         `${error instanceof Error ? error.message : String(error)}`,
     );
-    return false;
+    return { ok: false, reason: "failed", detail: error instanceof Error ? error.message : String(error) };
   }
 }
