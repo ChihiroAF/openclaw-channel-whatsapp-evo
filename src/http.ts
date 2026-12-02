@@ -118,24 +118,32 @@ export function createWabaEvoHttpHandler(params: WabaEvoHttpHandlerParams) {
       return;
     }
 
-    // ⚠️ **先回 200，再异步处理**（不要 await dispatch）。
+    // 🔴 **必须在 handler 内 await dispatch，不能先回 200 再异步跑。**
     //
-    // 原因：一轮处理要等整个 agent turn，媒体消息还要多一次"回查 EVO 取字节"；
-    // 而 controller 的转发超时是 10s（`WhatsApp.ForwardTimeoutSeconds`）⇒ 同步 await
-    // 会让 controller 每次都记 `ALERT forward failed ... timeout`（消息其实没丢，纯噪声），
-    // 加了媒体之后只会更频繁。
+    // 2026-12-02 实测（prod 实例 xiao-1bfb96c4）：改成"先回 200 + void dispatch()"之后，
+    // **每一条入站**都被核心拒绝：
+    //   GatewayDrainingError: Gateway is draining; new tasks are not accepted
+    // 原因：HTTP handler 是被核心包在 `runWithGatewayWorkAdmission` 作用域里执行的，
+    // handler 一返回，该作用域即关闭；detached 的 promise 再跑就算"作用域外的工作"，一律拒。
+    // 而 SDK **没有**把 `runWithGatewayIndependentRootWorkAdmission` /
+    // `runWithGatewayDetachedWorkAdmission` 暴露给插件（只在内部 delivery-queue 里用），
+    // 插件侧拿不到"脱离请求但合法"的入口 ⇒ 只能回到 await。
     //
-    // 代价必须交代清楚：**插件侧失败不再体现为 HTTP 状态码**，controller 日志里看不出插件报错。
-    // 所以失败一律在本函数里记 ERROR（带 wamid），排查时看实例 Pod 日志。
-    sendText(res, 200, parsed.kind === "media" ? "media-accepted" : "accepted");
-
-    void params.dispatch(parsed, instanceName).catch((error) => {
+    // 代价：一轮 agent turn 通常超过 controller 的 10s 转发超时（`WhatsApp.ForwardTimeoutSeconds`），
+    // controller 会记一条 `ALERT forward failed ... timeout`。已核实 controller **不重试**
+    // （`wabawebhooklogic.go` 注释："任何失败只记日志、不向上抛，避免上游重试风暴"），
+    // 所以这条日志只是噪声，不会造成重复回复。
+    // 状态码仍然**恒为 200**：插件侧失败不该让 controller 记成"被插件拒绝"。
+    try {
+      await params.dispatch(parsed, instanceName);
+    } catch (error) {
       params.logger.error?.(
-        `[whatsapp-evo] inbound dispatch failed (200 already returned, wamid=${
+        `[whatsapp-evo] inbound dispatch failed (wamid=${
           parsed.message.wamid || "unknown"
         }, kind=${parsed.kind}): ${error instanceof Error ? error.message : String(error)}`,
       );
-    });
+    }
+    sendText(res, 200, parsed.kind === "media" ? "media-accepted" : "accepted");
   };
 }
 
