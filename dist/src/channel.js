@@ -3,7 +3,7 @@
  */
 import { buildChannelOutboundSessionRoute, createChatChannelPlugin, } from "openclaw/plugin-sdk/channel-core";
 import { createMessageReceiptFromOutboundResults, defineChannelMessageAdapter, } from "openclaw/plugin-sdk/channel-outbound";
-import { DEFAULT_ACCOUNT_ID } from "./accounts.js";
+import { DEFAULT_ACCOUNT_ID, resolveEvoAccount } from "./accounts.js";
 import { createWabaEvoChannelPluginBase, WABA_EVO_CHANNEL_ID } from "./channel-base.js";
 import { WHATSAPP_NUMBER_MAX_DIGITS, WHATSAPP_NUMBER_MIN_DIGITS, } from "./constants.js";
 import { startWabaEvoGatewayAccount } from "./gateway.js";
@@ -34,6 +34,26 @@ export function normalizeWabaEvoTarget(raw) {
     const digits = withoutChannel.split("@")[0]?.split(":")[0]?.replace(/[^\d]/g, "") ?? "";
     return WABA_EVO_TARGET_DIGITS_PATTERN.test(digits) ? digits : undefined;
 }
+/**
+ * 取本次发送用的账户。
+ *
+ * ⚠️ **不能直接用 `ctx.account`**：2026-12-02 实测，AI 通过 **message 工具**发媒体时，
+ * 核心传下来的 ctx 里 `account` 是 `undefined`，适配器读 `account.evoBaseUrl` 会抛
+ * `Cannot read properties of undefined (reading 'evoBaseUrl')`，随后 delivery-recovery
+ * 进入 `send_attempt_started` 盲重试死循环 —— 现象就是"AI 卡住不回"。
+ * 所以：优先用 ctx.account，缺失时按 accountId 从 cfg 重新解析。
+ */
+function resolveSendAccount(ctx) {
+    const fromCtx = ctx.account;
+    if (fromCtx !== undefined && typeof fromCtx.evoBaseUrl === "string") {
+        return fromCtx;
+    }
+    const accountId = typeof ctx.accountId === "string" ? ctx.accountId : undefined;
+    return resolveEvoAccount({
+        cfg: ctx.cfg,
+        ...(accountId === undefined ? {} : { accountId }),
+    });
+}
 const wabaEvoMessageAdapter = defineChannelMessageAdapter({
     id: WABA_EVO_CHANNEL_ID,
     // ⚠️ 这里的 `media: true` 决定核心**愿不愿意**把媒体交给本渠道。
@@ -42,7 +62,7 @@ const wabaEvoMessageAdapter = defineChannelMessageAdapter({
     durableFinal: { capabilities: { text: true, media: true } },
     send: {
         text: async (ctx) => {
-            const account = ctx.account;
+            const account = resolveSendAccount(ctx);
             const result = await sendEvoText({
                 config: {
                     evoBaseUrl: account.evoBaseUrl,
@@ -75,7 +95,7 @@ const wabaEvoMessageAdapter = defineChannelMessageAdapter({
          * ⚠️ 失败要抛错而不是静默返回：核心会把错误回报给发起发送的一方。
          */
         media: async (ctx) => {
-            const account = ctx.account;
+            const account = resolveSendAccount(ctx);
             const logger = getChannelLogger();
             // 核心按单条媒体调用本适配器，正常给的是 `mediaUrl`；个别版本/路径可能只给 `mediaUrls`
             const mediaUrl = typeof ctx.mediaUrl === "string" && ctx.mediaUrl.trim() !== ""
