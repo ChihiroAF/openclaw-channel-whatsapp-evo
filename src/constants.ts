@@ -153,3 +153,21 @@ export const EVO_MEDIA_MESSAGE_TYPES = [
   "reactionMessage",
   "protocolMessage",
 ] as const;
+
+/**
+ * 字节损坏/类型不符时追加给 agent 的说明。
+ *
+ * ⚠️ 这条必须存在：坏图一旦进了会话历史，模型每轮都会 400
+ * （`You have uploaded an invalid image`），该会话**永久不可用**。
+ * 所以我们在落盘前就拦住，并让 AI 明确告诉客户"重发一次"。
+ */
+export const MEDIA_CORRUPT_NOTICE =
+  "（附件已损坏或与实际类型不符，无法读取，请如实告知客户并建议其重新发送）";
+
+/**
+ * 模型/agent 处理失败时回给客户的兜底文案。
+ *
+ * 为什么必须有：2026-12-02 实测，模型返回 400 时**客户那边一片安静**，
+ * 比报错更糟——客户会以为消息没发出去而反复重发，把会话越堆越乱。
+ */
+export const USER_FACING_TURN_ERROR_NOTICE = "抱歉，刚才处理这条消息时出了点问题，麻烦稍后再试一次 🙏";

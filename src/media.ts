@@ -19,6 +19,7 @@
 import type { ChannelLogger } from "./logger.js";
 import {
   EVO_MEDIA_REQUEST_TIMEOUT_MS,
+  MEDIA_CORRUPT_NOTICE,
   MEDIA_FETCH_FAILED_NOTICE,
   MEDIA_PLACEHOLDER_DOCUMENT,
   MEDIA_PLACEHOLDER_IMAGE,
@@ -39,8 +40,12 @@ export type SaveMediaFn = (params: {
   originalFilename?: string;
 }) => Promise<{ path: string; size: number; contentType?: string }>;
 
-/** 媒体失败的两种可对客解释的原因 */
-export type MediaFailureReason = "too-large" | "fetch-failed";
+/**
+ * 媒体失败的可对客解释原因。
+ * `corrupt` 是 2026-12-02 补的：坏字节一旦进了会话历史，之后每一轮都会被模型拒
+ * （`You have uploaded an invalid image`），整个会话永久失效 —— 所以必须在**落盘前**拦住。
+ */
+export type MediaFailureReason = "too-large" | "fetch-failed" | "corrupt";
 
 export type MaterializeInboundMediaResult =
   | {
@@ -189,10 +194,17 @@ export async function materializeInboundMedia(params: {
     return { ok: false, reason: "too-large", detail };
   }
 
+  // ④ 字节签名校验：必须在上面的尺寸闸门之后、落盘之前
   const resolvedContentType =
     contentType !== undefined && contentType.trim() !== ""
       ? contentType.trim()
       : "application/octet-stream";
+  const signature = detectMediaSignature(buffer, resolvedContentType);
+  if (signature === false) {
+    const detail = `bytes do not match declared type ${resolvedContentType} (${buffer.length} bytes)`;
+    logger.warn?.(`${logPrefix}: ${detail}, dropped as corrupt`);
+    return { ok: false, reason: "corrupt", detail };
+  }
 
   try {
     const saved = await params.saveMedia({
@@ -202,7 +214,7 @@ export async function materializeInboundMedia(params: {
       maxBytes: limitBytes,
       ...(message.fileName === undefined ? {} : { originalFilename: message.fileName }),
     });
-    logger.debug?.(
+    logger.info?.(
       `${logPrefix}: saved via=${source} path=${saved.path} size=${saved.size} type=${resolvedContentType}`,
     );
     return {
@@ -261,6 +273,47 @@ export function buildMediaBody(params: {
   if (failure === undefined) {
     return base;
   }
-  const notice = failure === "too-large" ? MEDIA_TOO_LARGE_NOTICE : MEDIA_FETCH_FAILED_NOTICE;
+  const notice =
+    failure === "too-large"
+      ? MEDIA_TOO_LARGE_NOTICE
+      : failure === "corrupt"
+        ? MEDIA_CORRUPT_NOTICE
+        : MEDIA_FETCH_FAILED_NOTICE;
   return `${base}\n${notice}`;
+}
+
+
+/**
+ * 按声明类型校验文件头。
+ *
+ * 返回 `true` = 通过，`false` = 明确不匹配，`undefined` = 无法判定（放行）。
+ * 为什么用 `undefined` 兜底：文档类太多（docx/xlsx/zip/纯文本…），
+ * 认不出就放行比误杀安全；真正会毒化会话的是图片被核心当图片喂给模型。
+ */
+export function detectMediaSignature(buffer: Buffer, contentType: string): boolean | undefined {
+  const head = buffer.subarray(0, 12);
+  const has = (bytes: number[], offset = 0): boolean =>
+    head.length >= offset + bytes.length && bytes.every((b, i) => head[offset + i] === b);
+
+  const jpeg = has([0xff, 0xd8, 0xff]);
+  const png = has([0x89, 0x50, 0x4e, 0x47]);
+  const gif = has([0x47, 0x49, 0x46]);
+  const webp = has([0x52, 0x49, 0x46, 0x46]) && has([0x57, 0x45, 0x42, 0x50], 8);
+  const pdf = has([0x25, 0x50, 0x44, 0x46]);
+  const zip = has([0x50, 0x4b, 0x03, 0x04]);
+  const ole = has([0xd0, 0xcf, 0x11, 0xe0]);
+
+  const type = contentType.toLowerCase();
+  if (type.startsWith("image/")) {
+    if (type.includes("jpeg") || type.includes("jpg")) return jpeg;
+    if (type.includes("png")) return png;
+    if (type.includes("gif")) return gif;
+    if (type.includes("webp")) return webp;
+    // 其它 image/* 先看是不是任一已知图片头，认不出就放行
+    return jpeg || png || gif || webp ? true : undefined;
+  }
+  if (type.includes("pdf")) return pdf;
+  if (type.includes("wordprocessingml") || type.includes("spreadsheetml") || type.includes("zip")) return zip;
+  if (type.includes("msword") || type.includes("ms-excel") || type.includes("powerpoint")) return ole;
+  return undefined;
 }

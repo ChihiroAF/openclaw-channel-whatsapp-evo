@@ -11,6 +11,7 @@ import {
   resolveMediaLimitBytes,
   resolveOutboundMediaLimitBytes,
   type SaveMediaFn,
+  detectMediaSignature,
 } from "../media.js";
 import { resolveOutboundMediaType } from "../outbound.js";
 import type { EvoMediaMessage } from "../payload.js";
@@ -124,10 +125,23 @@ test("buildMediaBody：失败时追加一句可解释的说明，避免 AI 假�
   assert.match(fetchFailed, /无法读取/);
 });
 
+
+/** 造一段带合法 PDF 文件头的字节（文档类走签名校验的另一分支） */
+function pdfBytes(size: number, fill = 3): Buffer {
+  const head = Buffer.from("%PDF-1.4\n", "ascii");
+  return Buffer.concat([head, Buffer.alloc(Math.max(0, size - head.length), fill)]);
+}
+
+/** 造一段带合法 JPEG 文件头的字节：签名校验会拦"类型不符"的坏字节 */
+function jpegBytes(size: number, fill = 7): Buffer {
+  const head = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+  return Buffer.concat([head, Buffer.alloc(Math.max(0, size - head.length), fill)]);
+}
+
 test("materializeInboundMedia：内联 base64 直接用，不发额外请求", async () => {
   const { saver, calls } = makeSaver();
   const captured: Captured[] = [];
-  const buffer = Buffer.alloc(1024, 7);
+  const buffer = jpegBytes(1024, 7);
 
   const result = await materializeInboundMedia({
     message: imageMessage({ inlineBase64: buffer.toString("base64"), mimetype: "image/jpeg" }),
@@ -174,7 +188,7 @@ test("materializeInboundMedia：fileLength 超限时**不下载**直接判 too-l
 test("materializeInboundMedia：无内联时回查 EVO（主路径），请求体带 wamid", async () => {
   const { saver, calls } = makeSaver();
   const captured: Captured[] = [];
-  const buffer = Buffer.alloc(2048, 3);
+  const buffer = pdfBytes(2048, 3);
 
   const result = await materializeInboundMedia({
     message: documentMessage(),
@@ -230,7 +244,7 @@ test("materializeInboundMedia：EVO 返回非 2xx → fetch-failed（不抛异�
 test("materializeInboundMedia：下载后仍然按上限再判一次（EVO 没给 fileLength 时）", async () => {
   const { saver, calls } = makeSaver();
   const captured: Captured[] = [];
-  const tooBig = Buffer.alloc(5 * 1024 * 1024 + 1, 1);
+  const tooBig = jpegBytes(5 * 1024 * 1024 + 1, 1);
 
   const result = await materializeInboundMedia({
     message: imageMessage(),
@@ -268,7 +282,7 @@ test("materializeInboundMedia：没有实例名时明确失败（不能猜实例
 
 test("materializeInboundMedia：落盘失败按 fetch-failed 降级，不抛异常", async () => {
   const result = await materializeInboundMedia({
-    message: imageMessage({ inlineBase64: Buffer.alloc(512, 2).toString("base64") }),
+    message: imageMessage({ inlineBase64: jpegBytes(512, 2).toString("base64") }),
     account: { evoBaseUrl: "https://evo.example.com", evoApiKey: "k" },
     instanceName: "inst-1",
     mediaMaxMb: 20,
@@ -350,4 +364,51 @@ test("EvoClient.getMediaBase64 响应没有 base64 时抛 EvoClientError", async
     () => client.getMediaBase64({ instanceName: "inst-1", wamid: "wamid.1" }),
     /no base64 payload/,
   );
+});
+
+// ─────────────────────────────────────────────────────────────
+// 字节签名校验：坏字节必须在落盘前拦住
+// 背景：2026-12-02 一张损坏的图进了会话历史，之后每一轮模型都报
+// "You have uploaded an invalid image"，整个会话永久失效。
+// ─────────────────────────────────────────────────────────────
+
+test("detectMediaSignature：合法头通过，类型不符拒绝，认不出则放行", () => {
+  assert.equal(detectMediaSignature(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]), "image/jpeg"), true);
+  assert.equal(detectMediaSignature(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]), "image/png"), true);
+  assert.equal(detectMediaSignature(Buffer.from("%PDF-1.7\n", "ascii"), "application/pdf"), true);
+
+  // 声明 jpeg 实际是 PDF 头 → 必须拒
+  assert.equal(detectMediaSignature(Buffer.from("%PDF-1.7\n", "ascii"), "image/jpeg"), false);
+  assert.equal(detectMediaSignature(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]), "application/pdf"), false);
+
+  // 纯文本 / 未知类型：认不出就放行（误杀比漏放更糟）
+  assert.equal(detectMediaSignature(Buffer.from("hello", "ascii"), "text/plain"), undefined);
+});
+
+test("materializeInboundMedia：字节与声明类型不符 → corrupt，且不落盘", async () => {
+  const { saver, calls } = makeSaver();
+  const result = await materializeInboundMedia({
+    message: imageMessage({
+      inlineBase64: Buffer.from("%PDF-1.7\n fake", "ascii").toString("base64"),
+      mimetype: "image/jpeg",
+    }),
+    account: { evoBaseUrl: "https://evo.example.com", evoApiKey: "k" },
+    instanceName: "inst-1",
+    mediaMaxMb: 20,
+    logger,
+    saveMedia: saver,
+  });
+
+  assert.equal(result.ok, false);
+  if (result.ok) {
+    return;
+  }
+  assert.equal(result.reason, "corrupt");
+  assert.equal(calls.length, 0, "坏字节不应落盘");
+});
+
+test("buildMediaBody：corrupt 走专用文案，提示客户重发", () => {
+  const body = buildMediaBody({ message: imageMessage({}), failure: "corrupt" });
+  assert.match(body, /损坏/);
+  assert.match(body, /重/);
 });

@@ -33,6 +33,7 @@ import type { ResolvedEvoAccount } from "./accounts.js";
 import {
   MEDIA_PLACEHOLDER_AUDIO,
   MEDIA_PLACEHOLDER_VIDEO,
+  USER_FACING_TURN_ERROR_NOTICE,
   WABA_EVO_CHANNEL_ID,
 } from "./constants.js";
 import type { ChannelLogger } from "./logger.js";
@@ -201,6 +202,13 @@ export async function dispatchWabaEvoInbound(params: DispatchWabaEvoInboundParam
   });
 
   // 4. 派发，并把最终回复发回客户
+  //
+  // 失败兜底（2026-12-02 实测补）：模型 400 时客户那边**一片安静**，
+  // 客户会以为没发出去而反复重发。这里记录"是否真的发出过东西"和"是否出错"，
+  // 一轮结束后若"什么都没发出去 + 有失败"，就回一句固定文案 —— 每轮最多一次。
+  let deliveredAny = false;
+  let turnFailure = false;
+
   const dispatch = await channelRuntime.inbound.dispatch({
     cfg,
     channel: WABA_EVO_CHANNEL_ID,
@@ -233,6 +241,7 @@ export async function dispatchWabaEvoInbound(params: DispatchWabaEvoInboundParam
           });
           if (sent) {
             sentAnyMedia = true;
+            deliveredAny = true;
             captionUsed = caption !== undefined;
           }
         }
@@ -243,6 +252,7 @@ export async function dispatchWabaEvoInbound(params: DispatchWabaEvoInboundParam
         if (!replyText) {
           return;
         }
+        // sendEvoText 成功即返回（失败会抛），所以走到下一行就是发出去了
         await sendEvoText({
           config: evoConfig,
           instanceNameFromHeader: params.instanceNameFromHeader,
@@ -251,8 +261,10 @@ export async function dispatchWabaEvoInbound(params: DispatchWabaEvoInboundParam
           logger,
           ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
         });
+        deliveredAny = true;
       },
       onError: (error) => {
+        turnFailure = true;
         logger.error?.(
           `[whatsapp-evo] agent turn failed: ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -263,8 +275,36 @@ export async function dispatchWabaEvoInbound(params: DispatchWabaEvoInboundParam
 
   if (dispatch.admission.kind !== "dispatch") {
     logger.info?.(`[whatsapp-evo] channel declined the turn: ${dispatch.admission.kind}`);
-  } else if (!dispatch.dispatched) {
+    return;
+  }
+  if (!dispatch.dispatched) {
     logger.warn?.("[whatsapp-evo] channel accepted the turn but did not dispatch it");
+    return;
+  }
+
+  // 5. 失败兜底：只在"平台明确报了失败 + 一条都没发出去"时补一句，避免打扰正常对话
+  const failedCounts = dispatch.dispatchResult?.failedCounts ?? {};
+  const failedSome = Object.values(failedCounts).some((n) => (n ?? 0) > 0);
+  if (!deliveredAny && (turnFailure || failedSome)) {
+    logger.warn?.(
+      `[whatsapp-evo] turn produced no visible reply (failure=${turnFailure}, failedCounts=${JSON.stringify(
+        failedCounts,
+      )}), sending fallback notice`,
+    );
+    try {
+      await sendEvoText({
+        config: evoConfig,
+        instanceNameFromHeader: params.instanceNameFromHeader,
+        to: peerId,
+        text: USER_FACING_TURN_ERROR_NOTICE,
+        logger,
+        ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
+      });
+    } catch (error) {
+      logger.error?.(
+        `[whatsapp-evo] fallback notice failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 }
 

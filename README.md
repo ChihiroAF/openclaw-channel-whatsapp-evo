@@ -306,9 +306,11 @@ openclaw plugins install git:github.com/ChihiroAF/openclaw-channel-whatsapp-evo@
 - ⛔ **无入站鉴权**（路由 `auth: "plugin"`，v1 不做不可猜 token / IP 白名单）。
 - ⛔ **不做 wamid 去重**（依赖 EVO 侧去重）。
 - ⛔ 群消息（`@g.us`）与广播消息（`@broadcast`）直接丢弃。
-- ⚠️ 入站**在 handler 内 await dispatch**（状态码恒 200）。曾试过"先回 200 再异步 dispatch"，
-  结果所有入站都被核心判 `GatewayDrainingError`（handler 返回即关闭 work admission 作用域，
-  SDK 未向插件暴露 detached-work 入口）。代价是一轮 turn 超过 controller 的 10s 转发超时会记
-  `ALERT forward failed ... timeout` 噪声，**但 controller 不重试**，不会重复回复。
+- ⚠️ 入站处理挂在 **HTTP handler 的生命周期**上：`sendText(200)` 先 ACK（实测 ~10ms），
+  但 handler 不返回、继续 `await dispatch`。这样既不会撞 controller 的转发超时，处于
+  work admission 作用域内也不会被判 `GatewayDrainingError`。
+  **代价：进程重启会丢掉进行中的回合**（没有持久化队列，SDK 未向插件暴露
+  `runWithGatewayDetachedWorkAdmission` / durable ingress queue）。5–10 分钟级的
+  长任务因此在当前版本**不可靠**，等平台开放入口再升级。
 
 以上都是为按期交付**主动接受的债**，详见需求文档 §7.2；v2 清单见开发文档 §8。
