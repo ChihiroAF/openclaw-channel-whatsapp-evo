@@ -70,29 +70,22 @@ export function createWabaEvoHttpHandler(params) {
             sendText(res, 200, "skipped");
             return;
         }
-        // 🔴 **必须在 handler 内 await dispatch，不能先回 200 再异步跑。**
-        //
-        // 2026-12-02 实测（prod 实例 xiao-1bfb96c4）：改成"先回 200 + void dispatch()"之后，
-        // **每一条入站**都被核心拒绝：
-        //   GatewayDrainingError: Gateway is draining; new tasks are not accepted
-        // 原因：HTTP handler 是被核心包在 `runWithGatewayWorkAdmission` 作用域里执行的，
-        // handler 一返回，该作用域即关闭；detached 的 promise 再跑就算"作用域外的工作"，一律拒。
-        // 而 SDK **没有**把 `runWithGatewayIndependentRootWorkAdmission` /
-        // `runWithGatewayDetachedWorkAdmission` 暴露给插件（只在内部 delivery-queue 里用），
-        // 插件侧拿不到"脱离请求但合法"的入口 ⇒ 只能回到 await。
-        //
-        // 代价：一轮 agent turn 通常超过 controller 的 10s 转发超时（`WhatsApp.ForwardTimeoutSeconds`），
-        // controller 会记一条 `ALERT forward failed ... timeout`。已核实 controller **不重试**
-        // （`wabawebhooklogic.go` 注释："任何失败只记日志、不向上抛，避免上游重试风暴"），
-        // 所以这条日志只是噪声，不会造成重复回复。
-        // 状态码仍然**恒为 200**：插件侧失败不该让 controller 记成"被插件拒绝"。
+        // 🔴 dispatch 必须在 handler 内的 admission 作用域里跑（detached 会被判 GatewayDrainingError），
+        // 但又不能让 controller 等整个回合（它 10s 就断，断了核心会取消这一轮）。
+        // 解法：**先把 200 发出去，handler 不返回，继续 await**。
+        //   - controller 毫秒级拿到 200 ⇒ 不触发 10s 超时，也不会断开连接去取消工作
+        //   - handler 尚未返回 ⇒ 仍处于 admission 作用域内 ⇒ 不会被判 draining
+        // 2026-12-02 在 prod 实例 xiao-1bfb96c4 上实测验证过（v0.3.2 起）。
+        // ⚠️ 这不等于"持久化队列"：进程重启会丢掉进行中的回合。真正的异步（长任务/高并发）
+        // 需要内核的 durable ingress queue，但 SDK 目前没把它暴露给插件（`channel.inbound.run`
+        // 内部也是同步 await），所以要等平台开放入口再升级。
+        sendText(res, 200, parsed.kind === "media" ? "media-accepted" : "accepted");
         try {
             await params.dispatch(parsed, instanceName);
         }
         catch (error) {
             params.logger.error?.(`[whatsapp-evo] inbound dispatch failed (wamid=${parsed.message.wamid || "unknown"}, kind=${parsed.kind}): ${error instanceof Error ? error.message : String(error)}`);
         }
-        sendText(res, 200, parsed.kind === "media" ? "media-accepted" : "accepted");
     };
 }
 function sendText(res, status, body) {
