@@ -303,6 +303,18 @@ openclaw plugins install git:github.com/ChihiroAF/openclaw-channel-whatsapp-evo@
 
 ### 仍然存在的取舍
 
+- 🔴 **EVO 2.4.0 的 WABA 回查接口不可用**（2026-12-02 实测）：
+  `POST /chat/getBase64FromMediaMessage/{instance}` 对 `WHATSAPP-BUSINESS` 一律返回
+  `400 {"message":["TypeError: Cannot read properties of undefined (reading 'includes')"]}`，
+  试过 4 种请求体（仅 `key.id` / 加 `remoteJid` / 加 `fromMe` / 加空 `message` 节点）全部一样。
+  同类现象还有 `/chat/whatsappNumbers` 返回 `Method not available on WhatsApp Business API`。
+  ⇒ **必须保持实例的 `webhookBase64 = true`**（媒体内联），回查路径在这版 EVO 上跑不通。
+- 🔴 **大图受 controller body 上限约束**：内联 base64 约为原文件 1.33 倍，
+  旧版 controller 1MB 上限 ⇒ **> 约 750KB 的图会在 controller 就被丢弃**（插件根本收不到）。
+  要支持大图，需把带 32MB body 上限的 controller 发布上线。
+- ⚠️ **出站媒体可能没有真实 wamid**：EVO 的 `sendMedia` 有时不回 `messageId`。
+  此时插化合成的 `evo-media-<uuid>` 交付给核心——因为没有非空 id 会被判
+  `adapter_returned_no_identity` 并把整轮回复 **suppressed**（客户收不到、日志却写成功）。
 - ⛔ **无入站鉴权**（路由 `auth: "plugin"`，v1 不做不可猜 token / IP 白名单）。
 - ⛔ **不做 wamid 去重**（依赖 EVO 侧去重）。
 - ⛔ 群消息（`@g.us`）与广播消息（`@broadcast`）直接丢弃。
