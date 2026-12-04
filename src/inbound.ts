@@ -105,6 +105,13 @@ export async function dispatchWabaEvoInbound(params: DispatchWabaEvoInboundParam
     return;
   }
 
+  // 排查用：明确记录发送方标识来源（phone / bsuid），否则"没回复"很难看出是哪一类
+  logger.info?.(
+    `[whatsapp-evo] inbound ${inbound.kind} from ${maskRecipient(peerId)} senderKind=${
+      "senderKind" in inbound.message ? inbound.message.senderKind : "unknown"
+    }`,
+  );
+
   const senderName = inbound.message.senderName;
   const timestamp =
     inbound.kind === "unsupported_media" ? undefined : inbound.message.timestampSeconds;

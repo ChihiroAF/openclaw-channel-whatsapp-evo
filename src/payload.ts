@@ -39,8 +39,10 @@ export interface EvoTextMessage {
   wamid: string;
   /** 原始 remoteJid，仅用于日志排查 */
   remoteJid: string;
-  /** 纯数字国际格式（不含 +），即回复目标 */
+  /** 回复目标：纯数字国际格式（不含 +）或 BSUID（`MY.123…`） */
   senderNumber: string;
+  /** 发送方标识来源，排查用 */
+  senderKind: EvoSenderKind;
   /** 客户昵称，可能为空 */
   senderName: string;
   /** 文本正文（已 trim 判定，原样返回） */
@@ -48,6 +50,16 @@ export interface EvoTextMessage {
   /** 秒级时间戳，取不到时为 undefined */
   timestampSeconds?: number;
 }
+
+/**
+ * 发送方标识的来源。
+ *
+ * WhatsApp 现在会对部分用户（开了号码隐私 / 特定地区）只下发 **BSUID**
+ * （业务范围用户 ID，形如 `MY.1927652005264158`）而不是手机号。
+ * 2026-12-04 线上实测：这类消息因为过不了"必须是纯数字"的闸门，被当成
+ * `no_sender` 静默丢弃 —— 表现为"配好 WABA 却不回复"。
+ */
+export type EvoSenderKind = "phone" | "bsuid";
 
 /** 本次真正投递 AI 的媒体类别 */
 export type EvoSupportedMediaKind = "image" | "document";
@@ -64,6 +76,7 @@ export interface EvoMediaMessage {
   wamid: string;
   remoteJid: string;
   senderNumber: string;
+  senderKind: EvoSenderKind;
   senderName: string;
   /** EVO 原始 messageType，仅用于日志 */
   messageType: string;
@@ -89,6 +102,7 @@ export interface EvoMediaMessage {
 export interface EvoUnsupportedMediaMessage {
   wamid: string;
   senderNumber: string;
+  senderKind: EvoSenderKind;
   senderName: string;
   messageType: string;
 }
@@ -155,6 +169,21 @@ export function normalizeWhatsAppNumber(remoteJid: string): string {
 /** 是否为纯数字（EVO 出站的 number 要求纯数字、不含 +） */
 export function isPureNumber(value: string): boolean {
   return /^\d+$/.test(value);
+}
+
+/**
+ * 是否为 BSUID（业务范围用户 ID）：`<两位国家码>.<数字>`，如 `MY.1927652005264158`。
+ *
+ * 注意**不能**把它当手机号处理：去掉前缀后剩下的数字不是号码，
+ * 原样回传给 Meta 才是正确收件标识。
+ */
+export function isBsUserId(value: string): boolean {
+  return /^[A-Z]{2}\.\d{6,}$/.test(value);
+}
+
+/** 可作为回复目标的标识：手机号或 BSUID */
+export function isEvoRecipientId(value: string): boolean {
+  return isPureNumber(value) || isBsUserId(value);
 }
 
 /** messageType 是否属于"媒体类（v1 不投递，只记日志）" */
@@ -379,9 +408,10 @@ export function parseEvoWebhook(rawBody: string | Uint8Array | undefined | null)
   }
 
   const senderNumber = normalizeWhatsAppNumber(remoteJid);
-  if (!isPureNumber(senderNumber)) {
+  if (!isEvoRecipientId(senderNumber)) {
     return skip("no_sender", wamid);
   }
+  const senderKind: EvoSenderKind = isBsUserId(senderNumber) ? "bsuid" : "phone";
 
   const message = asRecord(data?.["message"]);
   const messageType = resolveMessageType(data, message);
@@ -398,6 +428,7 @@ export function parseEvoWebhook(rawBody: string | Uint8Array | undefined | null)
           message: {
             wamid: wamid ?? "",
             senderNumber,
+            senderKind,
             senderName,
             messageType,
           },
@@ -420,6 +451,7 @@ export function parseEvoWebhook(rawBody: string | Uint8Array | undefined | null)
         wamid: wamid ?? "",
         remoteJid,
         senderNumber,
+        senderKind,
         senderName,
         messageType,
         mediaKind,
@@ -444,6 +476,7 @@ export function parseEvoWebhook(rawBody: string | Uint8Array | undefined | null)
       wamid: wamid ?? "",
       remoteJid,
       senderNumber,
+      senderKind,
       senderName,
       text: body,
       ...(timestampSeconds === undefined ? {} : { timestampSeconds }),

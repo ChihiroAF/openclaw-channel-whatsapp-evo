@@ -52,6 +52,19 @@ export function normalizeWhatsAppNumber(remoteJid) {
 export function isPureNumber(value) {
     return /^\d+$/.test(value);
 }
+/**
+ * 是否为 BSUID（业务范围用户 ID）：`<两位国家码>.<数字>`，如 `MY.1927652005264158`。
+ *
+ * 注意**不能**把它当手机号处理：去掉前缀后剩下的数字不是号码，
+ * 原样回传给 Meta 才是正确收件标识。
+ */
+export function isBsUserId(value) {
+    return /^[A-Z]{2}\.\d{6,}$/.test(value);
+}
+/** 可作为回复目标的标识：手机号或 BSUID */
+export function isEvoRecipientId(value) {
+    return isPureNumber(value) || isBsUserId(value);
+}
 /** messageType 是否属于"媒体类（v1 不投递，只记日志）" */
 export function isMediaMessageType(messageType) {
     return EVO_MEDIA_MESSAGE_TYPES.includes(messageType);
@@ -247,9 +260,10 @@ export function parseEvoWebhook(rawBody) {
         return skip("broadcast_message", wamid);
     }
     const senderNumber = normalizeWhatsAppNumber(remoteJid);
-    if (!isPureNumber(senderNumber)) {
+    if (!isEvoRecipientId(senderNumber)) {
         return skip("no_sender", wamid);
     }
+    const senderKind = isBsUserId(senderNumber) ? "bsuid" : "phone";
     const message = asRecord(data?.["message"]);
     const messageType = resolveMessageType(data, message);
     const timestampSeconds = extractTimestampSeconds(data?.["messageTimestamp"]);
@@ -264,6 +278,7 @@ export function parseEvoWebhook(rawBody) {
                     message: {
                         wamid: wamid ?? "",
                         senderNumber,
+                        senderKind,
                         senderName,
                         messageType,
                     },
@@ -284,6 +299,7 @@ export function parseEvoWebhook(rawBody) {
                 wamid: wamid ?? "",
                 remoteJid,
                 senderNumber,
+                senderKind,
                 senderName,
                 messageType,
                 mediaKind,
@@ -306,6 +322,7 @@ export function parseEvoWebhook(rawBody) {
             wamid: wamid ?? "",
             remoteJid,
             senderNumber,
+            senderKind,
             senderName,
             text: body,
             ...(timestampSeconds === undefined ? {} : { timestampSeconds }),

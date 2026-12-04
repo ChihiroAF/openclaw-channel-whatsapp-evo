@@ -65,6 +65,8 @@ export async function dispatchWabaEvoInbound(params) {
         logger.warn?.("[whatsapp-evo] inbound message without sender, dropped");
         return;
     }
+    // 排查用：明确记录发送方标识来源（phone / bsuid），否则"没回复"很难看出是哪一类
+    logger.info?.(`[whatsapp-evo] inbound ${inbound.kind} from ${maskRecipient(peerId)} senderKind=${"senderKind" in inbound.message ? inbound.message.senderKind : "unknown"}`);
     const senderName = inbound.message.senderName;
     const timestamp = inbound.kind === "unsupported_media" ? undefined : inbound.message.timestampSeconds;
     // 0. 先把"这一轮交给 agent 的正文 + 附件"算出来（失败也要有正文，见媒体方案 §3.4）

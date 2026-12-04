@@ -56,6 +56,13 @@ test("normalizeEvoBaseUrl 不把裸 host:port 误判成协议", () => {
   assert.equal(normalizeEvoBaseUrl("host:8080"), "https://host:8080");
 });
 
+test("toEvoNumber 遇 BSUID 原样返回（不能削掉国家前缀）", () => {
+  assert.equal(toEvoNumber("MY.1927652005264158"), "MY.1927652005264158");
+  assert.equal(toEvoNumber("MY.1927652005264158@s.whatsapp.net"), "MY.1927652005264158");
+  // 明显不是 BSUID 的仍按老规则处理
+  assert.equal(toEvoNumber("MY.abc"), undefined);
+});
+
 test("toEvoNumber 去掉后缀/设备位/非数字字符", () => {
   assert.equal(toEvoNumber("8613800138000"), "8613800138000");
   assert.equal(toEvoNumber("8613800138000@s.whatsapp.net"), "8613800138000");

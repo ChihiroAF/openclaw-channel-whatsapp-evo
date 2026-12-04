@@ -165,6 +165,14 @@ export function extractEvoStatus(responseBody: unknown): string {
  */
 export function toEvoNumber(raw: string): string | undefined {
   const stripped = raw.trim().split("@")[0]?.split(":")[0] ?? "";
+
+  // BSUID（`MY.1927652005264158`）必须**原样**回传：
+  // 它是 Meta 的业务范围用户 ID，削掉国家前缀就变成了另一个（不存在的）号码。
+  // 2026-12-04 线上：客户用 BSUID 发消息，入库被丢 + 出站也会被削错，两个坑一起修。
+  if (/^[A-Z]{2}\.\d{6,}$/.test(stripped)) {
+    return stripped;
+  }
+
   const digits = stripped.replace(/[^\d]/g, "");
   return /^\d+$/.test(digits) && digits !== "" ? digits : undefined;
 }

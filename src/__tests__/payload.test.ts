@@ -327,3 +327,58 @@ test("payload 为空 body 时跳过（controller 出错时可能推空）", () =
   const result = parseEvoWebhook(Buffer.from("", "utf8"));
   assert.equal(result.kind === "skip" ? result.reason : "", "empty_body");
 });
+
+// ─────────────────────────────────────────────────────────────
+// BSUID：WhatsApp 对部分用户只下发 `<国家码>.<数字>` 的业务范围用户 ID。
+// 2026-12-04 线上：这类消息被 "必须是纯数字" 的闸门判成 no_sender 静默丢弃，
+// 表现为"WABA 配好了却不回复"。
+// ─────────────────────────────────────────────────────────────
+test("BSUID 发送方：正常入库并标记 senderKind=bsuid", () => {
+  const raw = JSON.stringify({
+    event: "MESSAGES_UPSERT",
+    instance: { instanceId: "inst-1", instanceName: "inst-1" },
+    data: {
+      key: { id: "wamid.BSUID", remoteJid: "MY.1927652005264158@s.whatsapp.net", fromMe: false },
+      pushName: "客户乙",
+      message: { conversation: "在吗" },
+      messageType: "conversation",
+      messageTimestamp: 1789637200,
+    },
+  });
+
+  const result = parseEvoWebhook(raw);
+  assert.equal(result.kind, "text");
+  if (result.kind !== "text") {
+    return;
+  }
+  assert.equal(result.message.senderNumber, "MY.1927652005264158");
+  assert.equal(result.message.senderKind, "bsuid");
+  assert.equal(result.message.text, "在吗");
+});
+
+test("普通手机号：senderKind 仍为 phone", () => {
+  const result = parseEvoWebhook(v1Payload());
+  assert.equal(result.kind, "text");
+  if (result.kind !== "text") {
+    return;
+  }
+  assert.equal(result.message.senderKind, "phone");
+});
+
+test("无法识别的发送方（既非号码也非 BSUID）依旧丢弃", () => {
+  const raw = JSON.stringify({
+    event: "MESSAGES_UPSERT",
+    instance: { instanceId: "inst-1" },
+    data: {
+      key: { id: "wamid.X", remoteJid: "not-a-user@s.whatsapp.net", fromMe: false },
+      message: { conversation: "hi" },
+      messageType: "conversation",
+    },
+  });
+  const result = parseEvoWebhook(raw);
+  assert.equal(result.kind, "skip");
+  if (result.kind !== "skip") {
+    return;
+  }
+  assert.equal(result.reason, "no_sender");
+});

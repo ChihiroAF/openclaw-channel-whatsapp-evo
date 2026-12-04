@@ -42,6 +42,7 @@ function imageMessage(overrides: Partial<EvoMediaMessage> = {}): EvoMediaMessage
     wamid: "wamid.IMG",
     remoteJid: "8613800138000@s.whatsapp.net",
     senderNumber: "8613800138000",
+    senderKind: "phone",
     senderName: "客户甲",
     messageType: "imageMessage",
     mediaKind: "image",
